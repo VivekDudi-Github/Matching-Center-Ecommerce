@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { redirect, usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 
 import {
@@ -14,6 +14,7 @@ import {
   LogOut,
   Store,
 } from "lucide-react";
+import { signOut } from "next-auth/react";
 
 const links = [
   {
@@ -51,6 +52,12 @@ const links = [
 export default function Sidebar() {
   const pathname = usePathname();
   console.log(pathname);
+
+  
+  const handleSignOut = async () => {
+    await signOut({callbackUrl: "/"});
+    redirect("/");
+  };
   
   return (
     <aside className="hidden shadow shadow-black/50 z-40 bg-white lg:flex lg:flex-col  dark:bg-black dark:border-r  border-gray-800">
@@ -84,7 +91,9 @@ export default function Sidebar() {
         {/* Bottom */}
 
         <div className="border-t border-zinc-200 p-5 dark:border-zinc-800">
-          <button className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10">
+          <button 
+            onClick={() => handleSignOut()}
+            className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-red-500 transition hover:bg-red-50 dark:hover:bg-red-500/10">
             <LogOut size={20} />
 
             <span className="font-medium">

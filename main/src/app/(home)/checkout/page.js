@@ -84,7 +84,7 @@ export default function CheckoutPage() {
         const response = await exfn(() => createorder(data));
         
         toast.success(response.message || "Order created successfully", {autoClose: 7000});
-        router.push("/checkout/"+response.orderId);
+        router.push("/checkout/"+response);
       } catch (error) {
         console.log("error", error);  
         updateCartStore();
@@ -122,7 +122,7 @@ export default function CheckoutPage() {
       fetch("/api/restock", {method: "POST"}).then(res => res.json()).then(data => console.log(data));
       updateCartStore();
     }, [])
-    console.log("session", session);
+
   if(!isHyderated) return null;
   return (
     <FormProvider {...methods}>

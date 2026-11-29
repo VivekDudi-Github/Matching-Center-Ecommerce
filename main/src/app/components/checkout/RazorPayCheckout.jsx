@@ -16,6 +16,7 @@ function RazorPayCheckout({order}) {
   const { mutate: getRazorpayOrder, isLoading } = useMutation({
     mutationFn: async (orderId) => {
       const res = await api.get(`/razorpay/order?orderId=${orderId}`);
+      console.log("check custom Notification");
       return res.data;
     },
     onSuccess: async (razorpayOrderId) => {

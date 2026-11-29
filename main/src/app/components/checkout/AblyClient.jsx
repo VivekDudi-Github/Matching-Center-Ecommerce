@@ -104,7 +104,6 @@ export default function CustomerNotifications({ customerId, order }) {
             try {
               const res = await api.get("/ably/token");
               const tokenData = res.data;
-              console.log("ably token data recieved:", tokenData);
               cb(null, tokenData);
             } catch (error) {
               console.log("error from ably client", error)
@@ -125,10 +124,10 @@ export default function CustomerNotifications({ customerId, order }) {
     }
 
     buildConnection();
-    return () => {
+    return async() => {
       try {
-        if(channel) channel.unsubscribe("notification", handleMessage);
-        if(clientRef.current) clientRef.current.close();
+        if(channel) await channel.unsubscribe("notification", handleMessage);
+        if(clientRef.current) await clientRef.current.close();
       } catch (error) {
         console.error("error in returning hook customer notifs", error);
       }
@@ -138,7 +137,7 @@ export default function CustomerNotifications({ customerId, order }) {
   return (
     // Relative wrapper guarantees the absolute dialog positions perfectly near the icon
     <div ref={containerRef} className="relative inline-block">
-      {/* Bell Trigger (Hover to open, Click toggles) */}
+      {/* Bell Trigger */}
       <div
         onClick={() => setShowMessages(prev => !prev)}
         className="p-2 rounded-md bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-600 shadow-md cursor-pointer transition-colors relative"
@@ -159,7 +158,7 @@ export default function CustomerNotifications({ customerId, order }) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.95 }}
             transition={{ duration: 0.15, ease: 'easeOut' }}
-            className="absolute right-0 mt-3 z-50 w-72 rounded-xl shadow-2xl overflow-hidden border
+            className="fixed md:top-30 top-26  right-4  mt-3 z-50 w-72 rounded-xl shadow-2xl overflow-hidden border
                        border-zinc-100 bg-white text-zinc-900
                        dark:border-zinc-600 dark:bg-zinc-900 dark:text-slate-100"
           >
@@ -170,7 +169,7 @@ export default function CustomerNotifications({ customerId, order }) {
               </span>
               <span className="text-[10px] bg-zinc-100 text-gray-800 dark:bg-slate-800 dark:text-slate-300 px-1.5 py-0.5 rounded-full font-medium">
                 {notifications.length} New
-            </span>
+              </span>
             </div>
 
             {/* List Body */}

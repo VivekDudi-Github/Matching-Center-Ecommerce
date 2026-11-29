@@ -1,243 +1,370 @@
-import { after, NextResponse } from "next/server";
-import crypto from "crypto";
-import Razorpay from "razorpay"
-import { publishCustomerNotification } from "@/app/lib/services/Ably/publishNotif";
-import { sendPaySuccessMail } from "@/app/helpers/mail/SendMail";
+
+import {
+  createHash,
+  createHmac,
+  timingSafeEqual,
+} from "node:crypto";
+
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { prisma } from "@/lib/prisma";
+import { PaymentEntitySchema, WebhookEnvelopeSchema } from "@/app/lib/validation/razorpayWebhook.schema";
+import { inngest } from "@/app/lib/inngest/client";
+
+export const runtime = "nodejs";
+
+// Only events that this application currently processes.
+const SUPPORTED_PAYMENT_EVENTS = {
+  "payment.authorized": "authorized",
+  "payment.failed": "failed",
+  "payment.captured": "captured",
+};
+
+// ---------------------------------------------
+// Helpers
+// ---------------------------------------------
+
+function verifyWebhookSignature(rawBody, signature, secret) {
+  if (!signature || !secret) return false;
+
+  // SHA-256 hexadecimal digest must contain 64 characters.
+  if (!/^[a-f0-9]{64}$/i.test(signature)) {
+    return false;
+  }
+
+  const expectedSignature = createHmac("sha256", secret)
+    .update(rawBody)
+    .digest();
+
+  const receivedSignature = Buffer.from(signature, "hex");
+
+  if (receivedSignature.length !== expectedSignature.length) {
+    return false;
+  }
+
+  return timingSafeEqual(
+    expectedSignature,
+    receivedSignature
+  );
+}
+
+function getString(value) {
+  return typeof value === "string" && value.trim()
+    ? value.trim()
+    : null;
+}
+
+function getEventId(request) {
+  const headerValue = request.headers.get(
+    "x-razorpay-event-id"
+  );
+
+  const parsed = z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .safeParse(headerValue ?? "");
+
+  return parsed.success ? parsed.data : null;
+}
+
+function getDedupeKey(eventId, rawBody) {
+  if (eventId) {
+    return `razorpay:event:${eventId}`;
+  }
+
+  // Fallback for a correctly signed event with no event ID.
+  const bodyHash = createHash("sha256")
+    .update(rawBody)
+    .digest("hex");
+
+  return `razorpay:body:${bodyHash}`;
+}
+
+// Convert the stored rupee Decimal into integer paise
+function rupeesToPaise(decimalAmount) {
+  return BigInt(decimalAmount.mul(100).toFixed(0));
+}
+
+// ---------------------------------------------
+// Route
+// ---------------------------------------------
 
 export async function POST(request) {
   try {
-    // we check the signature
-    // we put data in after callback
-    // we send 200 response back 
-    
-    // after callback runs
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    const rawBody = await request.text();
-    const signature = request.headers.get("x-razorpay-signature");
+    if (!secret) {
+      console.error("Razorpay webhook secret is not configured");
+
+      return NextResponse.json(
+        { error: "Webhook is not configured" },
+        { status: 500 }
+      );
+    }
+
+    //Signature header is mandatory.
+    const signature = request.headers.get(
+      "x-razorpay-signature"
+    );
 
     if (!signature) {
-      return NextResponse.json({ error: "Missing signature" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Missing webhook signature" },
+        { status: 400 }
+      );
     }
 
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET)
-      .update(rawBody)
-      .digest("hex");
+    // using buffer() preserves the exact binary to compare
+    // using text() will create utf-8 string which will be reconverted to binary and has cases invalid byte replacement.
+    const rawBody = Buffer.from(
+      await request.arrayBuffer()
+    );
 
-    if(expectedSignature?.length !== signature?.length){
-      return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
-    }
-    // time-safe check
-    const signCheck = crypto.timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expectedSignature, "hex"));
-
-    
-    if (!signCheck) {
-      return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
+    if (rawBody.length === 0 || rawBody.length > 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Invalid webhook body size" },
+        { status: 400 }
+      );
     }
 
-    const eventData = JSON.parse(rawBody);
-    const webhookEventId = request.headers.get('x-razorpay-event-id')
-    
+    const signatureValid = verifyWebhookSignature(
+      rawBody,
+      signature,
+      secret
+    );
 
-    after(bgOps(eventData, webhookEventId));
-    return NextResponse.json({ received: true }, { status: 200 });
-
-  } catch (error) {
-    
-    console.error("Webhook processing error:", error);
-    return NextResponse.json({ error: "Webhook Handler Failed" }, { status: 500 });
-  }
-}
-
-
-async function bgOps(eventData, eventId) {
-  try {
-    const event = eventData.event;
-    const entity = eventData.payload.payment.entity;
-    console.log("::event:", event)
-    console.log("::event data", eventData, eventData.payload.payment.entity);
-
-    const instance = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID , key_secret: process.env.RAZORPAY_KEY_SECRET });
-
-
-    const order = await prisma.order.findUnique({
-      where : {
-        id: entity.notes.storeOrderId,
-        payment: {
-          gatewayOrderId: entity.order_id,
-        }
-      },
-      include: {
-        payment: true,
-        orderItems: true,
-        customer: true
-      }
-    });
-    if(!order){
-      return;
+    if (!signatureValid) {
+      return NextResponse.json(
+        { error: "Invalid webhook signature" },
+        { status: 400 }
+      );
     }
 
-    const payment = order?.payment;
-    // ignore if paid 
-    if(payment?.status === "Paid") return;
-    
-    // 4. Handle events based on type
-    switch (event) {
-      case "payment.authorized":
-        if(!order) break;
-        if(payment.gatewayOrderId !== entity.order_id) break;
+    //Parse the now-authenticated JSON payload.
+    let rawEvent;
 
-        
-        if(order.expireAt < new Date()) {
+    try {
+      rawEvent = JSON.parse(rawBody.toString("utf8"));
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON payload" },
+        { status: 400 }
+      );
+    }
 
-          // updates the db for failure of payment on delay
-          await prisma.order.update({
+    const envelopeResult =
+      WebhookEnvelopeSchema.safeParse(rawEvent);
+
+    if (!envelopeResult.success) {
+      return NextResponse.json(
+        { error: "Invalid webhook envelope" },
+        { status: 400 }
+      );
+    }
+
+    const eventData = envelopeResult.data;
+    const eventType = eventData.event;
+
+    // Extract event ID and construct a dedupe key.
+    const eventId = getEventId(request);
+    const dedupeKey = getDedupeKey(eventId, rawBody);
+
+    let recordStatus = "IGNORED";
+    let lastError = null;
+
+    let gatewayPaymentId = null;
+    let gatewayOrderId = null;
+    let matchedOrderId = null;
+
+    // Validate supported payment events.
+    if (Object.hasOwn(SUPPORTED_PAYMENT_EVENTS, eventType)) {
+      // Start in review state. Only promote to PENDING
+      // after every required validation succeeds.
+      recordStatus = "REVIEW_REQUIRED";
+
+      const paymentCandidate =
+        eventData.payload?.payment?.entity;
+
+      // Preserve IDs when they are available, even if
+      // the rest of the entity fails validation.
+      gatewayPaymentId = getString(paymentCandidate?.id);
+      gatewayOrderId = getString(paymentCandidate?.order_id);
+
+      const paymentResult =
+        PaymentEntitySchema.safeParse(paymentCandidate);
+
+      if (!paymentResult.success) {
+        lastError = "INVALID_PAYMENT_ENTITY";
+      } else {
+        const entity = paymentResult.data;
+
+        gatewayPaymentId = entity.id;
+        gatewayOrderId = entity.order_id;
+
+        // Check notes.storeOrderId.
+        const storeOrderId = getString(
+          entity.notes?.storeOrderId
+        );
+
+        if (!storeOrderId) {
+          lastError = "MISSING_STORE_ORDER_ID";
+        } else {
+          // Resolve the internal order and its payment.
+          const order = await prisma.order.findUnique({
             where: {
-              id : entity.notes.orderId,
-              payment: {
-                gatewayOrderId: entity.order_id,
-              }
+              id: storeOrderId,
             },
-            data: {
+            select: {
+              id: true,
               payment: {
-                update: {
-                  status: "Failed",
+                select: {
+                  id: true,
+                  amount: true,
+                  gatewayOrderId: true,
+                },
+              },
+            },
+          });
+
+          if (!order) {
+            lastError = "ORDER_NOT_FOUND";
+          } else {
+            matchedOrderId = order.id;
+
+            if (!order.payment) {
+              lastError = "PAYMENT_RECORD_NOT_FOUND";
+            } else if (
+              order.payment.gatewayOrderId !== entity.order_id
+            ) {
+              lastError = "RAZORPAY_ORDER_ID_MISMATCH";
+            } else if (entity.currency !== "INR") {
+              lastError = "CURRENCY_MISMATCH";
+            } else {
+              // Compare the gateway amount in paise
+              // against our stored payment amount in rupees.
+              const expectedPaise = rupeesToPaise(
+                order.payment.amount
+              );
+
+              const receivedPaise = BigInt(entity.amount);
+
+              if (expectedPaise !== receivedPaise) {
+                lastError = "PAYMENT_AMOUNT_MISMATCH";
+              } else {
+                // Make sure the event and entity status agree.
+                const expectedStatus =
+                  SUPPORTED_PAYMENT_EVENTS[eventType];
+
+                if (entity.status !== expectedStatus) {
+                  lastError = "PAYMENT_EVENT_STATUS_MISMATCH";
+                } else {
+                  // All intake validations passed.
+                  recordStatus = "PENDING";
+                  lastError = null;
                 }
               }
             }
-          })
-
-          // pushes the message for the client
-          await publishCustomerNotification({
-            customerId: order.customerId,
-            code: "ORDER_EXPIRED",
-            orderId: order.id
-          })
-          
-          break;
-        };  
-
-        if(!payment || payment.status === "Processing" ){
-          // prevents the double payment by customer 
-          // this happens when accidently user paid twice in succession or due to delay
-
-          if(payment?.gatewayEventId !== eventId){
-            
-            await publishCustomerNotification({
-              customerId: order.customerId,
-              code: "PAYMENT_REVIEW_REQUIRED",
-              orderId: order.id
-            })
-          } 
-          break;
+          }
         }
-       
-        console.log("capturing the payment");
-  
-        await instance.payments.capture(entity?.id, Number(payment.amount * 100) , "INR") ;  
-
-        // after initating the payment capture  
-        // locing the payment and update the db 
-        // prevents the accidently re-adding the stocks to db if capturing gets delayed
-        console.log("updating order");
-        
-        await prisma.order.update({
-          where: {
-            id : entity.notes.orderId,
-            payment: {
-              gatewayOrderId: entity.order_id,
-            }
-          },
-          data: {
-            isLocked: true,
-            reverseAt: null,
-            payment: {
-              update: {
-                gatewayEventId: eventId,
-                gatewayPaymentId: entity.id,
-                status: "Processing",
-              }
-            }
-          }
-        })
-        break;
-
-      case "payment.failed":
-        if(payment.status === "Processing") break;
-        
-        await prisma.order.update({
-          where: {
-            id: order.id ,
-          },
-          data: {
-            isLocked: false,
-            payment: {
-              update: {
-                status: "Failed",
-              }
-            }
-          }
-        });
-
-        break;
-
-      case "payment.captured":
-        // removed the reversal time, and change the status
-
-        await prisma.order.update({
-          where: {
-            id: order.id ,
-          },
-          data: {
-            reverseAt: null,
-            isLocked: true,
-            payment: {
-              update: {
-                status: "Paid",
-              }
-            }
-          }
-        });
-        // await sendPaySuccessMail(order, order.customerId , entity.id);
-            
-        await publishCustomerNotification({
-          customerId: order.customerId,
-          code: "PAYMENT_SUCCESSFUL",
-          orderId: order.id
-        })
-        
-        break;
-
-      default:
-        console.log(`Unhandled webhook event: ${event}`);
+      }
     }
+
+    // Unsupported authenticated event types remain IGNORED.
+    // They are still recorded for audit purposes.
+
+    // Persist the event before acknowledging Razorpay.
+    let webhookRecord;
+    let duplicate = false;
+
+    try {
+      webhookRecord = await prisma.webhookEvent.create({
+        data: {
+          gatewayEventId: eventId,
+          dedupeKey,
+
+          eventType,
+
+          gatewayPaymentId,
+          gatewayOrderId,
+
+          orderId: matchedOrderId,
+
+          payload: eventData,
+
+          status: recordStatus,
+          lastError,
+        },
+      });
+    } catch (error) {
+      // Prisma unique constraint violation.
+      // This can happen when Razorpay retries a delivery.
+      if (error?.code !== "P2002") {
+        throw error;
+      }
+
+      const existing = await prisma.webhookEvent.findFirst({
+        where: eventId
+          ? {
+            OR: [
+              { dedupeKey },
+              { gatewayEventId: eventId },
+            ],
+          }
+          : { dedupeKey },
+      });
+
+      if (!existing) {
+        throw error;
+      }
+
+      webhookRecord = existing;
+      duplicate = true;
+    }
+
+    // Dispatch only validated, matched payment events.
+    // we need to provide the inngest client here
+    if (webhookRecord && ["PENDING", "FAILED"].includes(webhookRecord.status)) {
+      try {
+        await inngest.send({
+          name: "razorpay/webhook.received",
+          data: {
+            webhookEventId: webhookRecord.id,
+          },
+        });
+      } catch (error) {
+        console.error("Razorpay webhook dispatch failed:", {
+          name: error?.name,
+          code: error?.code,
+        });
+
+        return NextResponse.json(
+          { error: "Unable to queue webhook processing" },
+          { status: 503 }
+        );
+      }
+    }
+
+    return NextResponse.json(
+      {
+        received: true,
+        duplicate,
+      },
+      { status: 200 }
+    );
   } catch (error) {
-    const customerId = eventData?.payload?.payment?.entity?.notes?.customerId ;
+    // Do not log the full webhook payload or secrets.
+    console.error("Razorpay webhook intake failed:", {
+      code: error?.code,
+      name: error?.name,
+    });
 
-    if(customerId){
-      await publishCustomerNotification({
-          customerId: customerId,
-          code: "INTERNAL_SERVER_ERROR",
-          storeOrderId: eventData?.payload?.payment?.entity?.notes?.storeOrderId
-      })  
-    }
-    let entity = eventData.payload.payment.entity ;
-    if(eventData.event === "payment.authorized"){
-        await prisma.order.update({
-          where: {
-            id: entity.notes.storeOrderId,
-          },
-          data: {
-            isLocked: false,
-            payment: {
-              update: {
-                status: "Failed",
-              }
-            }
-          }
-        });
-    }
-
-    console.error("Webhook callback error:", error);
+    // DB or queue failure should be retryable.
+    return NextResponse.json(
+      { error: "Unable to accept webhook right now" },
+      { status: 503 }
+    );
   }
 }

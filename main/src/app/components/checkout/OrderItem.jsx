@@ -31,7 +31,7 @@ export default function OrderItem({ item : propItem , isCart = true }) {
 
   const isExceeded = CartItem?.color?.some(c => Number(c.quantity) > Number(c.availableMeters));
 
-
+  
   if(!isHyderated) return null;
   return (
     <div className="p-5">
@@ -39,7 +39,11 @@ export default function OrderItem({ item : propItem , isCart = true }) {
         {/* Product Image */}
 
         <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800">
-          <SafeImage src={item?.images?.[0]?.url} isVideo={item?.images?.[0]?.isVideo} publicId={item?.images?.[0]?.publicId} alt={item?.title} />
+          {Array.isArray(item?.images) ? (
+            <SafeImage src={item?.images?.[0]?.url} isVideo={item?.images?.[0]?.isVideo} publicId={item?.images?.[0]?.publicId} alt={item?.title} />
+          ) : (
+            <SafeImage src={item?.image?.url} isVideo={item?.image?.isVideo} publicId={item?.image?.publicId} alt={item?.title} />
+          )}
           
         </div>
 

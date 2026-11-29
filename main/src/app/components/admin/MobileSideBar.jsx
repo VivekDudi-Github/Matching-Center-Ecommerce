@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { redirect, usePathname } from "next/navigation";
 
 import { AnimatePresence, motion } from "framer-motion";
 
@@ -21,6 +21,7 @@ import {
   Bell,
   LogOutIcon,
 } from "lucide-react";
+import { signOut } from "next-auth/react";
 
 const links = [
   {
@@ -55,6 +56,10 @@ export default function MobileSidebar() {
 
   const [open, setOpen] = useState(false);
 
+  const handleSignOut = async () => {
+    await signOut({callbackUrl: "/"});
+    redirect("/");
+  };
   return (
     <>
       {/* Top Bar */}
@@ -147,6 +152,7 @@ export default function MobileSidebar() {
                   );
                 })}
                 <div
+                  onClick={async() => handleSignOut()}
                   className={`flex items-center justify-start gap-4 duration-200 rounded-md p-2
                       text-red-500 hover:bg-red-500 hover:text-white `}
                  >

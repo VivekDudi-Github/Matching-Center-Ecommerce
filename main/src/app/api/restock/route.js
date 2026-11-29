@@ -21,6 +21,7 @@ async function handler(req, res) {
         include: {
           orderItems: {
             select : {
+              id: true,
               color: true,
             }
           }
@@ -30,27 +31,32 @@ async function handler(req, res) {
         return NextResponse.json({message: "No Stock found"}, {status: 200})
       }
 
-      let colors = oldOrders.map(o => o.orderItems.map(oi => oi.color)).flat(3);
+    for (const order of oldOrders) {
+      for (const orderItem of order.orderItems) {
+        const colors = orderItem.color;
+        if (!Array.isArray(colors)) continue;
 
-      for( const color of colors) {
-        if(!color) continue;
-        try {
-          await tx.productVariant.update({
-            where: {
-              id: color.colorId
-            },
-            data: {
-              availableMeters:{
-                increment: color.quantity
+        for (const color of colors) {
+          if (!color?.colorId) continue;
+          try {
+            await tx.productVariant.update({
+              where: {
+                id: color.colorId
+              },
+              data: {
+                availableMeters: {
+                  increment: color.quantity
+                }
               }
-            }
-          })
-        } catch (error) {
-          console.log(":: ColorId ::", color?.colorId);
-          console.log(":: Error in restocking ::", error);
+            })
+          } catch (error) {
+            console.log(":: OrderItemId ::", orderItem.id);
+            console.log(":: ColorId ::", color.colorId);
+            console.log(":: Error in restocking ::", error);
+          }
         }
-
       }
+    }
 
       for (const order of oldOrders) {
         await tx.order.update({

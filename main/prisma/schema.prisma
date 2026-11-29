@@ -54,6 +54,24 @@ model Banner{
   createdAt DateTime @default(now())
 }
 
+model Address {
+  id         String        @id @default(uuid(7))
+  customerId String
+  customer   Customer   @relation(fields: [customerId], references: [id])
+  
+  order      Order[]
+
+  address    String
+  city       String
+  state      String
+  pincode    String
+  area       String
+  landmark   String?
+
+  updatedAt  DateTime   @updatedAt
+  createdAt  DateTime   @default(now())
+}
+
 model Settings{
   id        String      @id @default(uuid(7))
   number    String
@@ -181,6 +199,47 @@ model Tag {
   products Product[]
 }
 
+
+model OrderItem {
+  id              String   @id @default(uuid(7))
+  orderId         String
+  order           Order    @relation(fields: [orderId], references: [id])
+  
+
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id])
+  
+  title           String
+  price           Decimal  @db.Decimal(10, 2)
+  originalPrice   Decimal  @db.Decimal(10, 2)
+  
+  
+  imageId         String
+  image           ProductImages @relation(fields: [imageId], references: [id])
+
+  color           Json     @db.JsonB   
+
+  // color structure 
+  // [
+  //  {
+  //     "hex": "#hex",
+  //     "colorId": "colorId",
+  //     "quantity": 1,
+  //     "colorName": "colorName",
+  //     "availableMeters": "1"
+  //   }
+  // ]
+
+  pattern         String   @default("")
+  width           Int     
+  categoryName    String
+
+  @@index([productId])
+  @@index([orderId])
+} 
+
+
+
 enum Status {
   Pending
   Confirmed
@@ -192,34 +251,33 @@ enum Status {
 }
 
 model Order {
-  id                    String            @id @default(uuid(7))
-  customerId            String
-  customer              Customer          @relation(fields: [customerId], references: [id])
-  payment               Payment?
+  id          String   @id @default(uuid(7))
+  customerId  String
+  customer    Customer @relation(fields: [customerId], references: [id])
+  payment     Payment?
 
-  subtotal              Decimal           @db.Decimal(10, 2)
-  total                 Decimal           @db.Decimal(10, 2)
-  status                Status            @default(Pending) // relates to delivery
+  subtotal    Decimal  @db.Decimal(10, 2)
+  total       Decimal  @db.Decimal(10, 2)
+  status      Status   @default(Pending)
 
-  addressId             String      
-  address               Address           @relation(fields: [addressId], references: [id])
+  addressId   String
+  address     Address  @relation(fields: [addressId], references: [id])
+  shipping    Decimal  @db.Decimal(10, 2)
 
-  shipping              Decimal           @db.Decimal(10, 2)
+  notes       String?
 
-  notes                 String?
+  orderItems    OrderItem[]
 
-  orderItems            OrderItem[]
+  webhookEvents WebhookEvent[]
+  reservation   InventoryReservation?
 
-  isLocked              Boolean           @default(false) // serves when user create authorize payment at last moment and capturing needs more than 30seconds.
+  expireAt    DateTime @default(dbgenerated("(NOW() + INTERVAL '420 seconds')"))
+  reverseAt   DateTime? @default(dbgenerated("(NOW() + INTERVAL '450 seconds')"))
 
-  expireAt              DateTime          @default(dbgenerated("(( NOW() + '420 seconds' ::INTERVAL))")) 
-  reverseAt             DateTime?         @default(dbgenerated("(( NOW() + '450 seconds' ::INTERVAL))"))
-
-  updatedAt             DateTime          @updatedAt
-  createdAt             DateTime          @default(now())
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
 
   @@index([customerId])
-  
   @@index([status])
   @@index([createdAt])
   @@index([expireAt])
@@ -241,79 +299,135 @@ enum Method {
 }
 
 model Payment {
-  id                  String              @id @default(uuid(7))
+  id          String        @id @default(uuid(7))
 
-  orderId             String              @unique
-  order               Order               @relation(fields: [orderId], references: [id])
-  
-  amount              Decimal             @db.Decimal(10, 2)
-  status              PaymentStatus       @default(Pending) 
-  method              Method
-  
-  gatewayOrderId     String?             @unique
-  gatewayPaymentId   String?             @unique
-  gatewayEventId     String?             @unique
-   
+  orderId     String        @unique
+  order       Order         @relation(fields: [orderId], references: [id])
 
-  customerId          String
-  customer            Customer            @relation(fields: [customerId], references: [id])
-  
-  number              String?
+  amount      Decimal       @db.Decimal(10, 2)
+  status      PaymentStatus @default(Pending)
+  method      Method
 
-  refundId            String?
-  
-  updatedAt           DateTime            @updatedAt
-  createdAt           DateTime            @default(now())
+  gatewayOrderId String?    @unique
+
+  attempts    PaymentAttempt[]
+
+  customerId  String
+  customer    Customer     @relation(fields: [customerId], references: [id])
+
+  number      String?
+  refundId    String?
+
+  updatedAt   DateTime     @updatedAt
+  createdAt   DateTime     @default(now())
 
   @@index([status])
   @@index([customerId])
-  @@index([orderId])
-  @@index([gatewayOrderId])
+}
+
+enum ReservationStatus {
+  HELD
+  CLAIMED
+  RELEASED
+  CONSUMED
+}
+
+model InventoryReservation {
+  id          String            @id @default(uuid(7))
+
+  orderId     String            @unique
+  order       Order             @relation(fields: [orderId], references: [id])
+
+  status      ReservationStatus @default(HELD)
+
+  claimedAt   DateTime?
+  releasedAt  DateTime?
+  consumedAt  DateTime?
+
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([status])
+}
+
+enum PaymentAttemptStatus {
+  CREATED
+  AUTHORIZED
+  CAPTURE_PENDING
+  CAPTURED
+  FAILED
+  EXPIRED_UNCAPTURED
+  REFUND_PENDING
+  REFUNDED
+  REVIEW_REQUIRED
+}
+
+model PaymentAttempt {
+  id          String              @id @default(uuid(7))
+
+  paymentId   String
+  payment     Payment             @relation(fields: [paymentId], references: [id])
+
+  gatewayPaymentId String?        @unique
+
+  amount      Decimal             @db.Decimal(10, 2)
+  currency    String              @default("INR")
+
+  status      PaymentAttemptStatus @default(CREATED)
+
+  authorizedAt       DateTime?
+  capturedAt         DateTime?
+  captureRequestedAt DateTime?
+
+  failureCode        String?
+  failureDescription String?
+
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([paymentId])
+  @@index([status])
+}
+
+
+enum WebhookStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  IGNORED
+  REVIEW_REQUIRED
+}
+
+model WebhookEvent {
+  id                String        @id @default(uuid(7))
+
+  // Razorpay's event ID, when supplied.
+  gatewayEventId    String?       @unique
+
+  // Always present; event ID or SHA-256 fallback.
+  dedupeKey          String        @unique
+
+  eventType          String
+
+  gatewayPaymentId   String?
+  gatewayOrderId     String?
+
+  orderId            String?
+  order              Order?        @relation(fields: [orderId], references: [id])
+
+  payload            Json          @db.JsonB
+
+  status             WebhookStatus @default(PENDING)
+
+  attempts            Int           @default(0)
+  lastError           String?
+
+  receivedAt          DateTime      @default(now())
+  processedAt         DateTime?
+
+  @@index([status, receivedAt])
   @@index([gatewayPaymentId])
-}
-
-model Address {
-  id         String        @id @default(uuid(7))
-  customerId String
-  customer   Customer   @relation(fields: [customerId], references: [id])
-  
-  order      Order[]
-
-  address    String
-  city       String
-  state      String
-  pincode    String
-  area       String
-  landmark   String?
-
-  updatedAt  DateTime   @updatedAt
-  createdAt  DateTime   @default(now())
-}
-
-
-model OrderItem {
-  id              String   @id @default(uuid(7))
-  orderId         String
-  order           Order    @relation(fields: [orderId], references: [id])
-  
-
-  productId       String
-  product         Product  @relation(fields: [productId], references: [id])
-  
-  title           String
-  price           Decimal  @db.Decimal(10, 2)
-  originalPrice   Decimal  @db.Decimal(10, 2)
-  
-  
-  imageId         String
-  image           ProductImages @relation(fields: [imageId], references: [id])
-
-  color           Json     @db.JsonB   
-
-  pattern         String   @default("")
-  width           Int     
-  categoryName    String
-
-  @@index([productId])
+  @@index([gatewayOrderId])
   @@index([orderId])
-} 
+}
