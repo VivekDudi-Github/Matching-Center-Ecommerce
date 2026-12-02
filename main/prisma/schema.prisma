@@ -289,6 +289,7 @@ enum PaymentStatus {
   Failed
   Refunded
   Processing
+  Expired
 }
 
 enum Method {

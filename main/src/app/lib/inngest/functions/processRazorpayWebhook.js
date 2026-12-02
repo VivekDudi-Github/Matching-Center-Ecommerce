@@ -4,8 +4,9 @@ import { Prisma } from "@prisma/client";
 
 import { inngest } from "../client";
 import { prisma } from "@/app/lib/prisma"; 
+import Razorpay from "razorpay";
 
-const EXPECTED_EVENT_STATUS = {
+const EXPECTED_EVENT_TYPE = {
   "payment.authorized": "authorized",
   "payment.captured": "captured",
   "payment.failed": "failed",
@@ -48,12 +49,12 @@ function isCaptured(payment) {
   return payment?.status === "captured" || payment?.captured === true;
 }
 
-function getWebhookPaymentEntity(payload) {
-  return payload?.payload?.payment?.entity ?? null;
+function getWebhookPaymentEntity(eventData) {
+  return eventData?.payload?.payment?.entity ?? null;
 }
 
 function isValidPaymentId(value) {
-  return typeof value === "string" && value.length > 0;
+  return typeof value === "string" && value?.length > 0;
 }
 
 function validateGatewayPayment(payment, context) {
@@ -81,7 +82,6 @@ function validateGatewayPayment(payment, context) {
   }
 
   // Notes were validated during webhook intake.
-  // If Razorpay returns them here, make sure they still agree.
   const remoteStoreOrderId = payment.notes?.storeOrderId;
 
   if (
@@ -144,7 +144,8 @@ async function loadWebhookContext(webhookEventId) {
     };
   }
 
-  if (!EXPECTED_EVENT_STATUS[record.eventType]) {
+  // rejects the webhooks with wrong types
+  if (!EXPECTED_EVENT_TYPE[record.eventType]) {
     await updateWebhookStatus(record.id, "IGNORED");
     return { kind: "IGNORED" };
   }
@@ -165,7 +166,8 @@ async function loadWebhookContext(webhookEventId) {
     return { kind: "REVIEW_REQUIRED" };
   }
 
-  const expectedEventStatus = EXPECTED_EVENT_STATUS[record.eventType];
+  // second check in case the event type in payload doesn't match the event type feild in db
+  const expectedEventStatus = EXPECTED_EVENT_TYPE[record.eventType];
 
   if (entity.status !== expectedEventStatus) {
     await markWebhookReview(
@@ -279,7 +281,7 @@ async function razorpayRequest(path, method = "GET", body = null) {
   return result;
 }
 
-async function fetchRazorpayPayment(paymentId) {
+async function fetchRazorpayPayment( paymentId) {
   return razorpayRequest(
     `/payments/${encodeURIComponent(paymentId)}`
   );
@@ -334,6 +336,7 @@ async function getOrCreateAttempt(
   });
 
   if (attempt) {
+    // payment.id is id of row in payment model
     if (attempt.paymentId !== payment.id) {
       throw new Error("PAYMENT_ATTEMPT_PARENT_MISMATCH");
     }
@@ -392,6 +395,7 @@ async function setReviewInTransaction(
 // ----------------------------------------------------
 
 async function claimReservation(context) {
+
   return prisma.$transaction(async (tx) => {
     await lockOrderRows(tx, context.orderId);
 
@@ -402,7 +406,7 @@ async function claimReservation(context) {
         where: { id: context.webhookEventId },
         data: {
           status: "REVIEW_REQUIRED",
-          lastError: "ORDER_OR_PAYMENT_NOT_FOUND",
+          lastError: "ORDER_OR_PAYMENT_NOT_FOUND_WHILE_CLAIMING",
         },
       });
 
@@ -427,10 +431,9 @@ async function claimReservation(context) {
       );
     }
 
-    if (
+    if ( 
       ["Cancelled", "CancelRequested"].includes(order.status) ||
-      ["Paid", "Refunded"].includes(order.payment.status) &&
-        order.payment.status !== "Paid"
+      ["Refunded"].includes(order.payment.status) 
     ) {
       return setReviewInTransaction(
         tx,
@@ -475,9 +478,19 @@ async function claimReservation(context) {
       );
     }
 
+    // need reverification here 
+    // payment is not paid but the attempt has already captured 
     if (attempt.status === "CAPTURED") {
-      return { action: "ALREADY_CAPTURED" };
+      await setReviewInTransaction(
+        tx, context.webhookEventId, order.payment, attempt,
+        "CAPTURED_ATTEMPT_WITHOUT_FINALIZED_PAYMENT"
+      );
+
+      return { action: "REVIEW_REQUIRED" };
     }
+
+
+    // reservation checks //
 
     const now = new Date();
 
@@ -489,6 +502,13 @@ async function claimReservation(context) {
           data: {
             status: "EXPIRED_UNCAPTURED",
             authorizedAt: attempt.authorizedAt ?? now,
+          },
+        });
+
+        await tx.payment.update({
+          where: { id: order.payment.id },
+          data: {
+            status: "Expired",
           },
         });
 
@@ -514,6 +534,8 @@ async function claimReservation(context) {
     } else if (reservation.status === "CLAIMED") {
       // Only the attempt that previously claimed the reservation
       // may continue its capture operation.
+      
+      // checks if the THIS attempt had pending/failed capturing earlier
       const ownsExistingClaim =
         Boolean(attempt.captureRequestedAt) &&
         ["CAPTURE_PENDING", "FAILED"].includes(attempt.status);
@@ -576,7 +598,7 @@ async function claimReservation(context) {
 // ----------------------------------------------------
 
 async function captureRazorpayPayment(context) {
-  // Always fetch the latest state first.
+  // fetch the latest state of the payment
   // This protects against a previous capture request succeeding
   // while its HTTP response was lost.
   let latest = await fetchRazorpayPayment(
@@ -607,19 +629,18 @@ async function captureRazorpayPayment(context) {
   let captureResponse;
 
   try {
-    captureResponse = await razorpayRequest(
-      `/payments/${encodeURIComponent(
-        context.gatewayPaymentId
-      )}/capture`,
-      "POST",
-      {
-        amount: context.amountPaise,
-        currency: "INR",
-      }
+    const instance = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID , key_secret: process.env.RAZORPAY_KEY_SECRET });
+
+    captureResponse = await instance.payments.capture(
+      context.gatewayPaymentId,
+      context.amountPaise,
+      "INR"
     );
+
   } catch (error) {
-    // A timeout or error response does not prove that capture failed.
-    // Fetch again before deciding what happened.
+    console.error("Error capturing payment:", error);
+    
+    // A possible timeout or error response does not prove that capture failed.
     latest = await fetchRazorpayPayment(
       context.gatewayPaymentId
     );
@@ -664,25 +685,6 @@ async function captureRazorpayPayment(context) {
 
   if (isCaptured(captureResponse)) {
     return { kind: "CAPTURED", payment: captureResponse };
-  }
-
-  // Verify the final state instead of trusting the capture response alone.
-  latest = await fetchRazorpayPayment(
-    context.gatewayPaymentId
-  );
-
-  mismatch = validateGatewayPayment(latest, context);
-
-  if (mismatch) {
-    return { kind: "REVIEW_REQUIRED", code: mismatch };
-  }
-
-  if (isCaptured(latest)) {
-    return { kind: "CAPTURED", payment: latest };
-  }
-
-  if (latest.status === "failed") {
-    return { kind: "FAILED", payment: latest };
   }
 
   return {
@@ -768,7 +770,7 @@ async function recordCapturedPayment(context) {
 
     if (order.reservation.status === "RELEASED") {
       // Money has been captured, but stock has already been restored.
-      // Do not fulfil this order. It needs a refund/review workflow.
+      // It needs a refund/review workflow.
       return setReviewInTransaction(
         tx,
         context.webhookEventId,
@@ -778,7 +780,7 @@ async function recordCapturedPayment(context) {
       );
     }
 
-    // Never allow another payment attempt to win the same order.
+    // Never allowing another payment attempt to win the same order.
     const competingAttempt = await tx.paymentAttempt.findFirst({
       where: {
         paymentId: order.payment.id,
@@ -1001,7 +1003,6 @@ export const processRazorpayWebhook = inngest.createFunction(
       }
 
       // Always check Razorpay's current payment state.
-      // Do not rely only on webhook delivery order.
       const remotePayment = await step.run(
         "fetch-current-payment",
         () => fetchRazorpayPayment(context.gatewayPaymentId)

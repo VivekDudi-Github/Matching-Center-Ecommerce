@@ -8,7 +8,7 @@ import {
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/app/lib/prisma";
 import { PaymentEntitySchema, WebhookEnvelopeSchema } from "@/app/lib/validation/razorpayWebhook.schema";
 import { inngest } from "@/app/lib/inngest/client";
 
@@ -359,6 +359,7 @@ export async function POST(request) {
     console.error("Razorpay webhook intake failed:", {
       code: error?.code,
       name: error?.name,
+      message : error?.message,
     });
 
     // DB or queue failure should be retryable.
