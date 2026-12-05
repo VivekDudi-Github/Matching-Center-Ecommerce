@@ -1,7 +1,7 @@
 
 import { cron } from "inngest";
 import { inngest } from "../client";
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/app/lib/prisma";
 
 const CAPTURE_STALE_MS = 60 * 1000;
 const WEBHOOK_STALE_MS = 20 * 1000;
@@ -879,7 +879,7 @@ export const reconcilePayments = inngest.createFunction(
     let reconciledAttempts = 0;
     let failedAttempts = 0;
 
-    // 2. Reconcile payment attempts individually.
+    // 2. Reconcile payment attempts one by one.
     for (const attemptId of attemptIds) {
       const result = await step.run(
         `reconcile-attempt-${attemptId}`,

@@ -1,855 +1,331 @@
-
-import { NonRetriableError } from "inngest";
-import { Prisma } from "@prisma/client";
-
+import "server-only";
 import { inngest } from "../client";
-import { prisma } from "@/app/lib/prisma"; 
+import { prisma } from "@/app/lib/prisma";
 import Razorpay from "razorpay";
 
-const EXPECTED_EVENT_TYPE = {
-  "payment.authorized": "authorized",
-  "payment.captured": "captured",
-  "payment.failed": "failed",
-};
 
-const TERMINAL_WEBHOOK_STATUSES = [
-  "PROCESSED",
-  "IGNORED",
-  "REVIEW_REQUIRED",
-];
+const CAPTURE_RETRY_DELAY_MS = 10_000;
+const razorpayInstance = new Razorpay({key_id: process.env.key_id, key_secret: process.env.key_secret});
 
-class RazorpayApiError extends Error {
-  constructor(status, code) {
-    super(`RAZORPAY_API_${status}`);
-    this.name = "RazorpayApiError";
-    this.status = status;
-    this.code = code;
+
+// Convert Prisma Decimal rupees to integer paise without floats.
+function toPaise(value) {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(
+    value.toString()
+  );
+
+  if (!match) {
+    throw new Error("INVALID_PAYMENT_AMOUNT");
   }
+
+  const result =
+    BigInt(match[1]) * 100n +
+    BigInt((match[2] || "").padEnd(2, "0") || "0");
+
+  if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("PAYMENT_AMOUNT_TOO_LARGE");
+  }
+
+  return Number(result);
 }
 
-// Convert the database amount in rupees to integer paise.
-// Do not use floating-point arithmetic for payment comparisons.
-function toPaise(amount) {
-  const decimal = new Prisma.Decimal(amount.toString()).mul(100);
-
-  if (!decimal.isInteger()) {
-    throw new Error("INVALID_DATABASE_PAYMENT_AMOUNT");
-  }
-
-  const value = BigInt(decimal.toFixed(0));
-
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error("PAYMENT_AMOUNT_OUT_OF_RANGE");
-  }
-
-  return Number(value);
+function getEntity(payload) {
+  return payload?.payload?.payment?.entity ?? null;
 }
 
-function isCaptured(payment) {
-  return payment?.status === "captured" || payment?.captured === true;
-}
-
-function getWebhookPaymentEntity(eventData) {
-  return eventData?.payload?.payment?.entity ?? null;
-}
-
-function isValidPaymentId(value) {
-  return typeof value === "string" && value?.length > 0;
-}
-
-function validateGatewayPayment(payment, context) {
-  if (!payment || typeof payment !== "object") {
-    return "INVALID_GATEWAY_PAYMENT";
+function getAuthorizedAt(entity) {
+  if (!Number.isSafeInteger(entity.created_at)) {
+    throw new Error("INVALID_PAYMENT_CREATED_AT");
   }
 
-  if (payment.id !== context.gatewayPaymentId) {
-    return "GATEWAY_PAYMENT_ID_MISMATCH";
-  }
+  return new Date(entity.created_at * 1000);
+}
 
-  if (payment.order_id !== context.gatewayOrderId) {
-    return "GATEWAY_ORDER_ID_MISMATCH";
-  }
+function validateEntity(entity, eventType, order) {
+  const expectedStatus = {
+    "payment.authorized": "authorized",
+    "payment.captured": "captured",
+    "payment.failed": "failed",
+  }[eventType];
 
-  if (payment.currency !== "INR") {
-    return "CURRENCY_MISMATCH";
+  if (!expectedStatus || entity.status !== expectedStatus) {
+    throw new Error("WEBHOOK_PAYMENT_STATUS_MISMATCH");
   }
 
   if (
-    !Number.isSafeInteger(payment.amount) ||
-    payment.amount !== context.amountPaise
+    !entity.id ||
+    !entity.order_id ||
+    entity.order_id !== order.payment?.gatewayOrderId ||
+    entity.currency !== "INR" ||
+    Number(entity.amount) !== toPaise(order.payment.amount)
   ) {
-    return "PAYMENT_AMOUNT_MISMATCH";
+    throw new Error("WEBHOOK_PAYMENT_IDENTITY_MISMATCH");
   }
-
-  // Notes were validated during webhook intake.
-  const remoteStoreOrderId = payment.notes?.storeOrderId;
 
   if (
-    remoteStoreOrderId &&
-    remoteStoreOrderId !== context.orderId
+    !entity.notes?.storeOrderId ||
+    entity.notes.storeOrderId !== order.id
   ) {
-    return "STORE_ORDER_ID_MISMATCH";
+    throw new Error("WEBHOOK_ORDER_ID_MISMATCH");
   }
 
-  return null;
+  if (
+    eventType === "payment.captured" &&
+    entity.captured !== true
+  ) {
+    throw new Error("PAYMENT_NOT_CONFIRMED_CAPTURED");
+  }
+
+  return true;
 }
 
-async function updateWebhookStatus(id, status, lastError = null) {
+async function markWebhook(
+  webhookEventId,
+  status,
+  error = null
+) {
   await prisma.webhookEvent.update({
-    where: { id },
+    where: { id: webhookEventId },
     data: {
       status,
-      lastError,
-      ...(status === "PROCESSED"
-        ? { processedAt: new Date() }
-        : {}),
+      lastError: error,
+      processedAt:
+        status === "PROCESSED" ? new Date() : null,
     },
   });
 }
 
-async function markWebhookReview(id, code) {
-  await updateWebhookStatus(id, "REVIEW_REQUIRED", code);
-}
+// All payment state transitions use the same lock order:
+// Order -> InventoryReservation -> Payment -> PaymentAttempt.
 
-async function markWebhookFailed(id) {
-  await prisma.webhookEvent.updateMany({
-    where: {
-      id,
-      status: "PROCESSING",
-    },
-    data: {
-      status: "FAILED",
-      lastError: "WORKER_PROCESSING_FAILED",
-    },
-  });
-}
-
-// ----------------------------------------------------
-// 1. Load and validate the stored webhook
-// ----------------------------------------------------
-
-async function loadWebhookContext(webhookEventId) {
-  const record = await prisma.webhookEvent.findUnique({
-    where: { id: webhookEventId },
-  });
-
-  if (!record) {
-    return { kind: "MISSING" };
-  }
-
-  if (TERMINAL_WEBHOOK_STATUSES.includes(record.status)) {
-    return {
-      kind: "DONE",
-      status: record.status,
-    };
-  }
-
-  // rejects the webhooks with wrong types
-  if (!EXPECTED_EVENT_TYPE[record.eventType]) {
-    await updateWebhookStatus(record.id, "IGNORED");
-    return { kind: "IGNORED" };
-  }
-
-  await prisma.webhookEvent.update({
-    where: { id: record.id },
-    data: {
-      status: "PROCESSING",
-      attempts: { increment: 1 },
-      lastError: null,
-    },
-  });
-
-  const entity = getWebhookPaymentEntity(record.payload);
-
-  if (!entity || !record.orderId) {
-    await markWebhookReview(record.id, "INVALID_STORED_PAYMENT_ENTITY");
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  // second check in case the event type in payload doesn't match the event type feild in db
-  const expectedEventStatus = EXPECTED_EVENT_TYPE[record.eventType];
-
-  if (entity.status !== expectedEventStatus) {
-    await markWebhookReview(
-      record.id,
-      "PAYMENT_EVENT_STATUS_MISMATCH"
-    );
-
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  if (
-    !isValidPaymentId(entity.id) ||
-    entity.id !== record.gatewayPaymentId ||
-    entity.order_id !== record.gatewayOrderId ||
-    entity.notes?.storeOrderId !== record.orderId
-  ) {
-    await markWebhookReview(record.id, "STORED_WEBHOOK_ID_MISMATCH");
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  const order = await prisma.order.findUnique({
-    where: { id: record.orderId },
-    include: {
-      payment: true,
-      reservation: true,
-    },
-  });
-
-  if (!order || !order.payment) {
-    await markWebhookReview(record.id, "ORDER_OR_PAYMENT_NOT_FOUND");
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  if (
-    order.payment.gatewayOrderId !== entity.order_id ||
-    order.payment.method !== "UPI"
-  ) {
-    await markWebhookReview(record.id, "LOCAL_PAYMENT_MISMATCH");
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  const amountPaise = toPaise(order.payment.amount);
-
-  if (amountPaise !== entity.amount) {
-    await markWebhookReview(record.id, "PAYMENT_AMOUNT_MISMATCH");
-    return { kind: "REVIEW_REQUIRED" };
-  }
-
-  return {
-    kind: "READY",
-    webhookEventId: record.id,
-    eventType: record.eventType,
-
-    orderId: order.id,
-    paymentId: order.payment.id,
-
-    gatewayOrderId: entity.order_id,
-    gatewayPaymentId: entity.id,
-
-    amountPaise,
-  };
-}
-
-// ----------------------------------------------------
-// 2. Razorpay API communication
-// ----------------------------------------------------
-
-function getRazorpayCredentials() {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-  if (!keyId || !keySecret) {
-    throw new NonRetriableError(
-      "RAZORPAY_API_CREDENTIALS_NOT_CONFIGURED"
-    );
-  }
-
-  return {
-    authorization:
-      "Basic " +
-      Buffer.from(`${keyId}:${keySecret}`).toString("base64"),
-  };
-}
-
-async function razorpayRequest(path, method = "GET", body = null) {
-  const { authorization } = getRazorpayCredentials();
-
-  const response = await fetch(
-    `https://api.razorpay.com/v1${path}`,
-    {
-      method,
-      headers: {
-        Authorization: authorization,
-        "Content-Type": "application/json",
+async function lockPaymentContext(tx, orderId, gatewayPaymentId) {
+  const initialOrder = await tx.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      payment: {
+        select: {
+          id: true,
+          amount: true,
+          gatewayOrderId: true,
+        },
       },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      cache: "no-store",
-      signal: AbortSignal.timeout(15000),
-    }
-  );
+    },
+  });
 
-  const result = await response.json().catch(() => null);
-
-  if (!response.ok) {
-    throw new RazorpayApiError(
-      response.status,
-      result?.error?.code ?? null
-    );
+  if (!initialOrder?.payment) {
+    throw new Error("ORDER_OR_PAYMENT_NOT_FOUND");
   }
 
-  return result;
-}
+  const paymentId = initialOrder.payment.id;
 
-async function fetchRazorpayPayment( paymentId) {
-  return razorpayRequest(
-    `/payments/${encodeURIComponent(paymentId)}`
-  );
-}
-
-// ----------------------------------------------------
-// 3. Database locking and payment attempt helpers
-// ----------------------------------------------------
-
-// All inventory expiry/reversal code must use the same
-// Order -> InventoryReservation lock order.
-async function lockOrderRows(tx, orderId) {
   await tx.$queryRaw`
-    SELECT "id"
-    FROM "Order"
+    SELECT "id" FROM "Order"
     WHERE "id" = ${orderId}
     FOR UPDATE
   `;
 
   await tx.$queryRaw`
-    SELECT "id"
-    FROM "InventoryReservation"
+    SELECT "id" FROM "InventoryReservation"
     WHERE "orderId" = ${orderId}
     FOR UPDATE
   `;
 
   await tx.$queryRaw`
-    SELECT "id"
-    FROM "Payment"
-    WHERE "orderId" = ${orderId}
+    SELECT "id" FROM "Payment"
+    WHERE "id" = ${paymentId}
     FOR UPDATE
   `;
-}
 
-async function getLockedOrder(tx, orderId) {
-  return tx.order.findUnique({
+  const order = await tx.order.findUnique({
     where: { id: orderId },
     include: {
       payment: true,
       reservation: true,
     },
   });
-}
 
-async function getOrCreateAttempt(
-  tx,
-  payment,
-  gatewayPaymentId
-) {
   let attempt = await tx.paymentAttempt.findUnique({
     where: { gatewayPaymentId },
   });
 
-  if (attempt) {
-    // payment.id is id of row in payment model
-    if (attempt.paymentId !== payment.id) {
-      throw new Error("PAYMENT_ATTEMPT_PARENT_MISMATCH");
-    }
-
-    return attempt;
+  if (!attempt) {
+    attempt = await tx.paymentAttempt.create({
+      data: {
+        paymentId,
+        gatewayPaymentId,
+        amount: order.payment.amount,
+        currency: "INR",
+        status: "CREATED",
+      },
+    });
   }
 
-  return tx.paymentAttempt.create({
-    data: {
-      paymentId: payment.id,
-      gatewayPaymentId,
-      amount: payment.amount,
-      currency: "INR",
-      status: "CREATED",
+  if (attempt.paymentId !== paymentId) {
+    throw new Error("ATTEMPT_PAYMENT_RELATION_MISMATCH");
+  }
+
+  await tx.$queryRaw`
+    SELECT "id" FROM "PaymentAttempt"
+    WHERE "id" = ${attempt.id}
+    FOR UPDATE
+  `;
+
+  // Refresh after acquiring the lock.
+  attempt = await tx.paymentAttempt.findUnique({
+    where: { id: attempt.id },
+  });
+
+  return { order, payment: order.payment, reservation: order.reservation, attempt };
+}
+
+// Find the payment attempt which already won this order.
+async function findWinningAttempt(tx, paymentId) {
+  return tx.paymentAttempt.findFirst({
+    where: {
+      paymentId,
+      status: "CAPTURED",
+    },
+    select: {
+      id: true,
+      gatewayPaymentId: true,
     },
   });
 }
 
-async function setReviewInTransaction(
-  tx,
-  webhookEventId,
-  payment,
-  attempt,
-  code
-) {
-  if (
-    attempt &&
-    !["CAPTURED", "REFUNDED"].includes(attempt.status)
-  ) {
-    await tx.paymentAttempt.update({
-      where: { id: attempt.id },
-      data: { status: "REVIEW_REQUIRED" },
-    });
-  }
+/* -------------------------------------------------------
+   FINALIZE CAPTURED PAYMENT
 
-  if (payment && payment.status !== "Paid") {
-    await tx.payment.update({
-      where: { id: payment.id },
-      data: { status: "Processing" },
-    });
-  }
+   Called by BOTH:
+   - payment.captured webhook
+   - successful capture API response
+------------------------------------------------------- */
 
-  await tx.webhookEvent.update({
-    where: { id: webhookEventId },
-    data: {
-      status: "REVIEW_REQUIRED",
-      lastError: code,
-    },
-  });
-
-  return { action: "REVIEW_REQUIRED", code };
-}
-
-// ----------------------------------------------------
-// 4. Claim inventory before capture
-// ----------------------------------------------------
-
-async function claimReservation(context) {
-
+async function finalizeCapturedPayment({
+  orderId,
+  gatewayPayment,
+  webhookEventId = null,
+}) {
   return prisma.$transaction(async (tx) => {
-    await lockOrderRows(tx, context.orderId);
-
-    const order = await getLockedOrder(tx, context.orderId);
-
-    if (!order?.payment) {
-      await tx.webhookEvent.update({
-        where: { id: context.webhookEventId },
-        data: {
-          status: "REVIEW_REQUIRED",
-          lastError: "ORDER_OR_PAYMENT_NOT_FOUND_WHILE_CLAIMING",
-        },
-      });
-
-      return { action: "REVIEW_REQUIRED" };
-    }
-
-    const attempt = await getOrCreateAttempt(
+    const {
+      order,
+      payment,
+      reservation,
+      attempt,
+    } = await lockPaymentContext(
       tx,
-      order.payment,
-      context.gatewayPaymentId
+      orderId,
+      gatewayPayment.id
     );
 
-    const reservation = order.reservation;
-
-    if (!reservation) {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "INVENTORY_RESERVATION_NOT_FOUND"
-      );
-    }
-
-    if ( 
-      ["Cancelled", "CancelRequested"].includes(order.status) ||
-      ["Refunded"].includes(order.payment.status) 
+    if (
+      gatewayPayment.status !== "captured" ||
+      gatewayPayment.captured !== true ||
+      gatewayPayment.order_id !== payment.gatewayOrderId ||
+      gatewayPayment.currency !== "INR" ||
+      Number(gatewayPayment.amount) !== toPaise(attempt.amount) ||
+      toPaise(attempt.amount) !== toPaise(payment.amount)
     ) {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "ORDER_NOT_ELIGIBLE_FOR_CAPTURE"
-      );
+      throw new Error("CAPTURED_PAYMENT_VALIDATION_FAILED");
     }
 
-    // A payment may already have been completed by another attempt.
-    if (order.payment.status === "Paid") {
-      const winningAttempt = await tx.paymentAttempt.findFirst({
-        where: {
-          paymentId: order.payment.id,
-          status: "CAPTURED",
-        },
-      });
-
-      if (
-        winningAttempt?.gatewayPaymentId ===
-        context.gatewayPaymentId
-      ) {
+    if (attempt.status === "CAPTURED") {
+      if (webhookEventId) {
         await tx.webhookEvent.update({
-          where: { id: context.webhookEventId },
+          where: { id: webhookEventId },
           data: {
             status: "PROCESSED",
             processedAt: new Date(),
             lastError: null,
           },
         });
-
-        return { action: "ALREADY_PAID" };
       }
 
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "ORDER_ALREADY_PAID_BY_ANOTHER_ATTEMPT"
-      );
+      return { action: "ALREADY_CAPTURED" };
     }
 
-    // need reverification here 
-    // payment is not paid but the attempt has already captured 
-    if (attempt.status === "CAPTURED") {
-      await setReviewInTransaction(
-        tx, context.webhookEventId, order.payment, attempt,
-        "CAPTURED_ATTEMPT_WITHOUT_FINALIZED_PAYMENT"
-      );
+    const winner = await findWinningAttempt(tx, payment.id);
 
-      return { action: "REVIEW_REQUIRED" };
-    }
+    // A different attempt already collected the money.
+    if (
+      payment.status === "Paid" &&
+      winner?.gatewayPaymentId !== gatewayPayment.id
+    ) {
+      // will require a recheck as the payment is already marked as paid
+      // but different attempt had paid and this attempt is already captured
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "CAPTURED",
+          capturedAt: new Date(),
+        },
+      });
 
-
-    // reservation checks //
-
-    const now = new Date();
-
-    if (reservation.status === "HELD") {
-      // A new claim must be made before expireAt.
-      if (now > order.expireAt) {
-        await tx.paymentAttempt.update({
-          where: { id: attempt.id },
-          data: {
-            status: "EXPIRED_UNCAPTURED",
-            authorizedAt: attempt.authorizedAt ?? now,
-          },
-        });
-
-        await tx.payment.update({
-          where: { id: order.payment.id },
-          data: {
-            status: "Expired",
-          },
-        });
-
+      if (webhookEventId) {
         await tx.webhookEvent.update({
-          where: { id: context.webhookEventId },
+          where: { id: webhookEventId },
           data: {
-            status: "PROCESSED",
-            processedAt: now,
-            lastError: null,
+            status: "REVIEW_REQUIRED",
+            lastError: "ORDER_ALREADY_PAID_BY_ANOTHER_ATTEMPT",
           },
         });
-
-        return { action: "EXPIRED" };
       }
 
+      return { action: "DUPLICATE_CAPTURE_REVIEW" };
+    }
+
+    if(attempt.status !== "CAPTURED"){
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "CAPTURED",
+          capturedAt: new Date(),
+          failureCode: null,
+          failureDescription: null
+        }
+      });
+    }
+
+    // Captured is a financial fact. Record it even if the
+    // reservation was released or the order was cancelled.
+    if (payment.status !== "Refunded") {
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: { status: "Paid" },
+      });
+    }
+
+    const orderEligible =
+      !["Cancelled", "CancelRequested"].includes(order.status);
+
+    const reservationEligible =
+      reservation &&
+      ["HELD", "CLAIMED", "CONSUMED"].includes(reservation.status);
+
+    if (!orderEligible || !reservationEligible || payment.status === "Refunded") {
+      if (webhookEventId) {
+        await tx.webhookEvent.update({
+          where: { id: webhookEventId },
+          data: {
+            status: "REVIEW_REQUIRED",
+            lastError: "CAPTURED_PAYMENT_ORDER_NOT_ELIGIBLE",
+          },
+        });
+      }
+
+      return { action: "CAPTURED_REQUIRES_REVIEW" };
+    }
+
+    if (reservation.status !== "CONSUMED") {
       await tx.inventoryReservation.update({
         where: { id: reservation.id },
         data: {
-          status: "CLAIMED",
-          claimedAt: now,
+          status: "CONSUMED",
+          consumedAt: new Date(),
         },
       });
-    } else if (reservation.status === "CLAIMED") {
-      // Only the attempt that previously claimed the reservation
-      // may continue its capture operation.
-      
-      // checks if the THIS attempt had pending/failed capturing earlier
-      const ownsExistingClaim =
-        Boolean(attempt.captureRequestedAt) &&
-        ["CAPTURE_PENDING", "FAILED"].includes(attempt.status);
-
-      if (!ownsExistingClaim) {
-        return setReviewInTransaction(
-          tx,
-          context.webhookEventId,
-          order.payment,
-          attempt,
-          "RESERVATION_CLAIMED_BY_ANOTHER_ATTEMPT"
-        );
-      }
-    } else if (reservation.status === "RELEASED") {
-      await tx.paymentAttempt.update({
-        where: { id: attempt.id },
-        data: { status: "EXPIRED_UNCAPTURED" },
-      });
-
-      await tx.webhookEvent.update({
-        where: { id: context.webhookEventId },
-        data: {
-          status: "PROCESSED",
-          processedAt: now,
-          lastError: null,
-        },
-      });
-
-      return { action: "EXPIRED" };
-    } else {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "RESERVATION_ALREADY_CONSUMED"
-      );
     }
 
-    await tx.paymentAttempt.update({
-      where: { id: attempt.id },
-      data: {
-        status: "CAPTURE_PENDING",
-        authorizedAt: attempt.authorizedAt ?? now,
-        captureRequestedAt: attempt.captureRequestedAt ?? now,
-      },
-    });
-
-    await tx.payment.update({
-      where: { id: order.payment.id },
-      data: { status: "Processing" },
-    });
-
-    return { action: "CAPTURE" };
-  });
-}
-
-// ----------------------------------------------------
-// 5. Capture safely, with a fetch-before-retry strategy
-// ----------------------------------------------------
-
-async function captureRazorpayPayment(context) {
-  // fetch the latest state of the payment
-  // This protects against a previous capture request succeeding
-  // while its HTTP response was lost.
-  let latest = await fetchRazorpayPayment(
-    context.gatewayPaymentId
-  );
-
-  let mismatch = validateGatewayPayment(latest, context);
-
-  if (mismatch) {
-    return { kind: "REVIEW_REQUIRED", code: mismatch };
-  }
-
-  if (isCaptured(latest)) {
-    return { kind: "CAPTURED", payment: latest };
-  }
-
-  if (latest.status === "failed") {
-    return { kind: "FAILED", payment: latest };
-  }
-
-  if (latest.status !== "authorized") {
-    return {
-      kind: "REVIEW_REQUIRED",
-      code: "PAYMENT_NOT_AUTHORIZED",
-    };
-  }
-
-  let captureResponse;
-
-  try {
-    const instance = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID , key_secret: process.env.RAZORPAY_KEY_SECRET });
-
-    captureResponse = await instance.payments.capture(
-      context.gatewayPaymentId,
-      context.amountPaise,
-      "INR"
-    );
-
-  } catch (error) {
-    console.error("Error capturing payment:", error);
-    
-    // A possible timeout or error response does not prove that capture failed.
-    latest = await fetchRazorpayPayment(
-      context.gatewayPaymentId
-    );
-
-    mismatch = validateGatewayPayment(latest, context);
-
-    if (mismatch) {
-      return { kind: "REVIEW_REQUIRED", code: mismatch };
-    }
-
-    if (isCaptured(latest)) {
-      return { kind: "CAPTURED", payment: latest };
-    }
-
-    if (latest.status === "failed") {
-      return { kind: "FAILED", payment: latest };
-    }
-
-    // A non-rate-limit 4xx response while the payment is still
-    // authorized is not something a blind retry can safely fix.
-    if (
-      error instanceof RazorpayApiError &&
-      error.status >= 400 &&
-      error.status < 500 &&
-      error.status !== 429
-    ) {
-      return {
-        kind: "REVIEW_REQUIRED",
-        code: "RAZORPAY_CAPTURE_REJECTED",
-      };
-    }
-
-    // Network errors, rate limits, and server errors are retriable.
-    throw error;
-  }
-
-  mismatch = validateGatewayPayment(captureResponse, context);
-
-  if (mismatch) {
-    return { kind: "REVIEW_REQUIRED", code: mismatch };
-  }
-
-  if (isCaptured(captureResponse)) {
-    return { kind: "CAPTURED", payment: captureResponse };
-  }
-
-  return {
-    kind: "REVIEW_REQUIRED",
-    code: "CAPTURE_NOT_CONFIRMED",
-  };
-}
-
-// ----------------------------------------------------
-// 6. Finalize a captured payment
-// ----------------------------------------------------
-
-async function recordCapturedPayment(context) {
-  return prisma.$transaction(async (tx) => {
-    await lockOrderRows(tx, context.orderId);
-
-    const order = await getLockedOrder(tx, context.orderId);
-
-    if (!order?.payment || !order.reservation) {
-      await tx.webhookEvent.update({
-        where: { id: context.webhookEventId },
-        data: {
-          status: "REVIEW_REQUIRED",
-          lastError: "ORDER_OR_RESERVATION_NOT_FOUND",
-        },
-      });
-
-      return { action: "REVIEW_REQUIRED" };
-    }
-
-    const attempt = await getOrCreateAttempt(
-      tx,
-      order.payment,
-      context.gatewayPaymentId
-    );
-
-    // Idempotent completion of the same payment.
-    if (order.payment.status === "Paid") {
-      const winningAttempt = await tx.paymentAttempt.findFirst({
-        where: {
-          paymentId: order.payment.id,
-          status: "CAPTURED",
-        },
-      });
-
-      if (
-        winningAttempt?.gatewayPaymentId ===
-        context.gatewayPaymentId
-      ) {
-        await tx.webhookEvent.update({
-          where: { id: context.webhookEventId },
-          data: {
-            status: "PROCESSED",
-            processedAt: new Date(),
-            lastError: null,
-          },
-        });
-
-        return { action: "ALREADY_PAID" };
-      }
-
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "ADDITIONAL_CAPTURE_FOR_ALREADY_PAID_ORDER"
-      );
-    }
-
-    if (
-      ["Cancelled", "CancelRequested"].includes(order.status) ||
-      order.payment.status === "Refunded"
-    ) {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "CAPTURED_PAYMENT_FOR_CANCELLED_ORDER"
-      );
-    }
-
-    if (order.reservation.status === "RELEASED") {
-      // Money has been captured, but stock has already been restored.
-      // It needs a refund/review workflow.
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "PAYMENT_CAPTURED_AFTER_STOCK_RELEASE"
-      );
-    }
-
-    // Never allowing another payment attempt to win the same order.
-    const competingAttempt = await tx.paymentAttempt.findFirst({
-      where: {
-        paymentId: order.payment.id,
-        gatewayPaymentId: { not: context.gatewayPaymentId },
-        status: {
-          in: ["CAPTURE_PENDING", "CAPTURED"],
-        },
-      },
-    });
-
-    if (competingAttempt) {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "ANOTHER_PAYMENT_ATTEMPT_IS_ACTIVE"
-      );
-    }
-
-    if (order.reservation.status === "CONSUMED") {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "RESERVATION_ALREADY_CONSUMED"
-      );
-    }
-
-    // HELD can occur when payment.captured arrives before
-    // payment.authorized. CLAIMED is the expected manual-capture path.
-    if (
-      !["HELD", "CLAIMED"].includes(order.reservation.status)
-    ) {
-      return setReviewInTransaction(
-        tx,
-        context.webhookEventId,
-        order.payment,
-        attempt,
-        "INVALID_RESERVATION_STATE"
-      );
-    }
-
-    const now = new Date();
-
-    await tx.inventoryReservation.update({
-      where: { id: order.reservation.id },
-      data: {
-        status: "CONSUMED",
-        consumedAt: now,
-      },
-    });
-
-    await tx.paymentAttempt.update({
-      where: { id: attempt.id },
-      data: {
-        status: "CAPTURED",
-        capturedAt: now,
-        authorizedAt: attempt.authorizedAt ?? now,
-      },
-    });
-
-    await tx.payment.update({
-      where: { id: order.payment.id },
-      data: { status: "Paid" },
-    });
-
-    // Do not overwrite later order statuses.
     if (order.status === "Pending") {
       await tx.order.update({
         where: { id: order.id },
@@ -857,272 +333,569 @@ async function recordCapturedPayment(context) {
       });
     }
 
-    await tx.webhookEvent.update({
-      where: { id: context.webhookEventId },
-      data: {
-        status: "PROCESSED",
-        processedAt: now,
-        lastError: null,
-      },
-    });
+    if (webhookEventId) {
+      await tx.webhookEvent.update({
+        where: { id: webhookEventId },
+        data: {
+          status: "PROCESSED",
+          processedAt: new Date(),
+          lastError: null,
+        },
+      });
+    }
 
-    return { action: "PAID" };
+    return { action: "CAPTURE_FINALIZED" };
   });
 }
 
-// ----------------------------------------------------
-// 7. Record failed attempts without releasing inventory
-// ----------------------------------------------------
+/* -------------------------------------------------------
+   HANDLE PAYMENT AUTHORIZED
+------------------------------------------------------- */
 
-async function recordFailedPayment(context, remotePayment) {
-  return prisma.$transaction(async (tx) => {
-    await lockOrderRows(tx, context.orderId);
+async function handleAuthorized(orderId, entity, webhookEventId) {
+  const result = await prisma.$transaction(async (tx) => {
+    const {
+      order,
+      payment,
+      reservation,
+      attempt,
+    } = await lockPaymentContext(
+      tx,
+      orderId,
+      entity.id
+    );
 
-    const order = await getLockedOrder(tx, context.orderId);
+    const authorizedAt = getAuthorizedAt(entity);
 
-    if (!order?.payment) {
-      await tx.webhookEvent.update({
-        where: { id: context.webhookEventId },
+    if(reservation.status !== "HELD") {
+      throw new Error("AUTHORIZE_RESERVATION_STATUS_MISMATCH");
+    }
+
+    if (attempt.status === "CAPTURED") {
+      return { action: "ALREADY_CAPTURED" };
+    }
+
+    const winner = await findWinningAttempt(tx, payment.id);
+
+    if (payment.status === "Paid") {
+      // finalizeCapturing
+      return {
+        action:
+          winner?.gatewayPaymentId === entity.id
+            ? "ALREADY_PAID"
+            : "ANOTHER_ATTEMPT_ALREADY_PAID",
+      };
+    }
+
+    if (payment.status === "Refunded") {
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
         data: {
           status: "REVIEW_REQUIRED",
-          lastError: "ORDER_OR_PAYMENT_NOT_FOUND",
+          failureCode: "PAYMENT_NOT_ELIGIBLE",
         },
       });
 
-      return { action: "REVIEW_REQUIRED" };
+      return { action: "ORDER_NOT_ELIGIBLE" };
     }
 
-    const attempt = await getOrCreateAttempt(
-      tx,
-      order.payment,
-      context.gatewayPaymentId
-    );
+    if (["Cancelled", "CancelRequested"].includes(order.status)) {
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "EXPIRED_UNCAPTURED",
+          authorizedAt,
+          failureCode: "ORDER_CANCELLED",
+        },
+      });
 
-    // A stale failed event must never downgrade an already captured payment.
+      return { action: "ORDER_NOT_ELIGIBLE" };
+    }
+
+    if(payment.status === "Expired") {
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "EXPIRED_UNCAPTURED",
+          authorizedAt,
+          failureCode: "ORDER_EXPIRED",
+        },
+      });
+
+      return { action: "ORDER_NOT_ELIGIBLE" };
+    }
+
+    // A previously started capture must be reconciled first.
+    const anyCapturingAttempt = await tx.paymentAttempt.findFirst({
+      where: {
+        paymentId: payment.id,
+        status: "CAPTURE_PENDING",
+      },
+    });
+    if(anyCapturingAttempt){
+      return {
+        action: "RECONCILE_CAPTURE",
+        attemptId: anyCapturingAttempt.id,
+      };
+    };
+    if ( attempt.status === "CAPTURE_PENDING") {
+      const requestedAt = attempt.captureRequestedAt?.getTime() ?? 0;
+
+      if (Date.now() - requestedAt < CAPTURE_RETRY_DELAY_MS) {
+        return { action: "CAPTURE_IN_PROGRESS" };
+      }
+
+      // Claim the retry while holding the row lock.
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          captureRequestedAt: new Date(),
+        },
+      });
+
+      return {
+        action: "RECONCILE_CAPTURE",
+        attemptId: attempt.id,
+      };
+    }
+
+    // Only a HELD reservation can be claimed for a new capture.
+    // Use Razorpay's payment creation time, not webhook arrival time.
     if (
-      attempt.status !== "CAPTURED" &&
-      attempt.status !== "REFUNDED"
+      !reservation ||
+      reservation.status !== "HELD" ||
+      authorizedAt > order.expireAt
     ) {
       await tx.paymentAttempt.update({
         where: { id: attempt.id },
         data: {
-          status: "FAILED",
-          failureCode: remotePayment.error_code ?? "PAYMENT_FAILED",
-          failureDescription:
-            remotePayment.error_description?.slice(0, 500) ?? null,
+          status: "EXPIRED_UNCAPTURED",
+          authorizedAt,
         },
       });
+
+      return { action: "RESERVATION_NOT_ELIGIBLE" };
     }
 
-    // Intentionally do not release a CLAIMED reservation here.
-    // Razorpay can send payment.failed followed by payment.captured.
-    // The expiry/reconciliation process must resolve uncertain claims.
+    const now = new Date();
 
-    await tx.webhookEvent.update({
-      where: { id: context.webhookEventId },
+    await tx.inventoryReservation.update({
+      where: { id: reservation.id },
       data: {
-        status: "PROCESSED",
-        processedAt: new Date(),
-        lastError: null,
+        status: "CLAIMED",
+        claimedAt: now,
       },
     });
 
-    return { action: "FAILED_ATTEMPT_RECORDED" };
+    await tx.paymentAttempt.update({
+      where: { id: attempt.id },
+      data: {
+        status: "CAPTURE_PENDING",
+        authorizedAt,
+        captureRequestedAt: now,
+        failureCode: null,
+        failureDescription: null,
+      },
+    });
+
+    await tx.payment.update({
+      where: { id: payment.id },
+      data: {status: "Processing"}
+    });
+
+    return {
+      action: "CAPTURE",
+      attemptId: attempt.id,
+      amountPaise: toPaise(attempt.amount),
+    };
   });
-}
 
-// ----------------------------------------------------
-// 8. Mark an authorized capture as requiring review
-// ----------------------------------------------------
+  if (
+    !["CAPTURE", "RECONCILE_CAPTURE"].includes(result.action)
+  ) {
+    return result;
+  }
 
-async function markCaptureReview(context, code) {
-  return prisma.$transaction(async (tx) => {
-    await lockOrderRows(tx, context.orderId);
+  const attempt = await prisma.paymentAttempt.findUnique({
+    where: { id: result.attemptId },
+  });
 
-    const order = await getLockedOrder(tx, context.orderId);
+  if (!attempt?.gatewayPaymentId) {
+    throw new Error("MISSING_GATEWAY_PAYMENT_ID");
+  }
 
-    if (!order?.payment) {
-      await tx.webhookEvent.update({
-        where: { id: context.webhookEventId },
-        data: {
-          status: "REVIEW_REQUIRED",
-          lastError: code,
-        },
+  // A previous invocation may have completed capture but failed
+  // before updating the database. Check before retrying capture.
+  if (result.action === "RECONCILE_CAPTURE") {
+    const remote = await razorpayInstance.payments.fetch(
+      attempt.gatewayPaymentId
+    );
+
+    if (remote.status === "captured" && remote.captured === true) {
+      return finalizeCapturedPayment({
+        orderId,
+        gatewayPayment: remote,
+        webhookEventId,
       });
-
-      return { action: "REVIEW_REQUIRED" };
     }
 
-    const attempt = await getOrCreateAttempt(
-      tx,
-      order.payment,
-      context.gatewayPaymentId
-    );
+    if (remote.status === "failed") {
+      return markAttemptFailed(
+        attempt.id,
+        remote,
+        webhookEventId
+      );
+    }
 
-    return setReviewInTransaction(
-      tx,
-      context.webhookEventId,
-      order.payment,
-      attempt,
-      code
+    if (remote.status !== "authorized") {
+      throw new Error("CAPTURE_OUTCOME_UNRESOLVED");
+    }
+  }
+
+  let captured;
+
+  try {
+    captured = await razorpayInstance.payments.capture(
+      attempt.gatewayPaymentId,
+      result.amountPaise || toPaise(attempt.amount),
+      "INR"
     );
+  } catch (error) {
+    // Capture might have succeeded even if the response was lost.
+    try {
+      const remote = await razorpayInstance.payments.fetch(
+        attempt.gatewayPaymentId
+      );
+
+      if (remote.status === "captured" && remote.captured === true) {
+        return finalizeCapturedPayment({
+          orderId,
+          gatewayPayment: remote,
+          webhookEventId,
+        });
+      }
+
+      if (remote.status === "failed") {
+        return markAttemptFailed(
+          attempt.id,
+          remote,
+          webhookEventId
+        );
+      }
+    } catch {
+      // Preserve CAPTURE_PENDING and CLAIMED.
+      // Inngest retry/reconciliation will resolve it.
+    }
+
+    throw error;
+  }
+
+  if (
+    captured.status === "captured" &&
+    captured.captured === true
+  ) {
+    return finalizeCapturedPayment({
+      orderId,
+      gatewayPayment: captured,
+      webhookEventId,
+    });
+  }
+
+  // An unexpected response is not proof of failure.
+  const remote = await razorpayInstance.payments.fetch(
+    attempt.gatewayPaymentId
+  );
+
+  if (remote.status === "captured" && remote.captured === true) {
+    return finalizeCapturedPayment({
+      orderId,
+      gatewayPayment: remote,
+      webhookEventId,
+    });
+  }
+
+  if (remote.status === "failed") {
+    return markAttemptFailed(
+      attempt.id,
+      remote,
+      webhookEventId
+    );
+  }
+
+  throw new Error("CAPTURE_OUTCOME_UNRESOLVED");
+}
+
+/* -------------------------------------------------------
+   HANDLE PAYMENT FAILED
+------------------------------------------------------- */
+
+async function markAttemptFailed(
+  attemptId,
+  remotePayment,
+  webhookEventId
+) {
+  return prisma.$transaction(async (tx) => {
+    const pointer = await tx.paymentAttempt.findUnique({
+      where: { id: attemptId },
+      include: { payment: true },
+    });
+
+    if (!pointer) {
+      throw new Error("ATTEMPT_NOT_FOUND");
+    }
+
+    const { payment } = pointer;
+    const orderId = payment.orderId;
+
+    await tx.$queryRaw`
+      SELECT "id" FROM "Order"
+      WHERE "id" = ${orderId}
+      FOR UPDATE
+    `;
+
+    await tx.$queryRaw`
+      SELECT "id" FROM "InventoryReservation"
+      WHERE "orderId" = ${orderId}
+      FOR UPDATE
+    `;
+
+    await tx.$queryRaw`
+      SELECT "id" FROM "Payment"
+      WHERE "id" = ${payment.id}
+      FOR UPDATE
+    `;
+
+    await tx.$queryRaw`
+      SELECT "id" FROM "PaymentAttempt"
+      WHERE "id" = ${attemptId}
+      FOR UPDATE
+    `;
+
+    const attempt = await tx.paymentAttempt.findUnique({
+      where: { id: attemptId },
+    });
+
+    if (attempt.status === "CAPTURED") {
+      return { action: "ALREADY_CAPTURED" };
+    }
+
+    await tx.paymentAttempt.update({
+      where: { id: attemptId },
+      data: {
+        status: "FAILED",
+        failureCode: remotePayment.error_code || "PAYMENT_FAILED",
+        failureDescription:
+          remotePayment.error_description ||
+          "Razorpay reported payment failure.",
+      },
+    });
+
+    const activeAttempts = await tx.paymentAttempt.count({
+      where: {
+        paymentId: payment.id,
+        id: { not: attemptId },
+        status: {
+          in: ["CAPTURE_PENDING", "AUTHORIZED"],
+        },
+      },
+    });
+
+    if (activeAttempts === 0) {
+      const reservation = await tx.inventoryReservation.findUnique({
+        where: { orderId },
+      });
+
+      // Return the stock to HELD, not RELEASED.
+      // Your existing expiry worker owns the actual release.
+      if (reservation?.status === "CLAIMED") {
+        await tx.inventoryReservation.update({
+          where: { id: reservation.id },
+          data: { status: "HELD", claimedAt: null },
+        });
+      }
+
+      const freshPayment = await tx.payment.findUnique({
+        where: { id: payment.id },
+      });
+
+      if (freshPayment.status === "Processing") {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { status: "Pending" },
+        });
+      }
+    }
+
+    if (webhookEventId) {
+      await tx.webhookEvent.update({
+        where: { id: webhookEventId },
+        data: {
+          status: "PROCESSED",
+          processedAt: new Date(),
+          lastError: null,
+        },
+      });
+    }
+
+    return { action: "ATTEMPT_FAILED" };
   });
 }
 
-// ----------------------------------------------------
-// 9. Main Inngest function
-// ----------------------------------------------------
+/* -------------------------------------------------------
+   MAIN WEBHOOK PROCESSOR
+------------------------------------------------------- */
 
 export const processRazorpayWebhook = inngest.createFunction(
   {
     id: "process-razorpay-webhook",
     retries: 5,
-
-    triggers: {
-      event: "razorpay/webhook.received",
-    },
+    concurrency: [
+      { limit: 1, key: "event.data.gatewayOrderId" }, // Sequential per gatewayOrderId
+      { limit: 10 },                             // Max 10 total runs across all gatewayOrderIds at once
+    ],
   },
+  {
+    event: "razorpay/webhook.received",
+  },
+  async ({ event, logger }) => {
+    const webhookEventId = event.data.webhookEventId;
 
-  async ({ event, step, logger }) => {
-    const webhookEventId = event.data?.webhookEventId;
+    const webhook = await prisma.webhookEvent.findUnique({
+      where: { id: webhookEventId },
+    });
+    
 
-    if (!webhookEventId) {
-      throw new NonRetriableError(
-        "WEBHOOK_EVENT_ID_MISSING"
-      );
+
+    if (!webhook) {
+      throw new Error("WEBHOOK_EVENT_NOT_FOUND");
+    }
+
+    if ( ["PROCESSED", "IGNORED", "REVIEW_REQUIRED"].includes(webhook.status)) {
+      return { action: webhook.status };
+    }
+
+    const supportedEvents = [
+      "payment.authorized",
+      "payment.captured",
+      "payment.failed",
+    ];
+
+    if (!supportedEvents.includes(webhook.eventType)) {
+      await markWebhook(webhook.id, "IGNORED");
+      return { action: "IGNORED" };
     }
 
     try {
-      const context = await step.run(
-        "load-and-validate-webhook",
-        () => loadWebhookContext(webhookEventId)
-      );
-
-      if (context.kind !== "READY") {
-        return context;
-      }
-
-      // Always check Razorpay's current payment state.
-      const remotePayment = await step.run(
-        "fetch-current-payment",
-        () => fetchRazorpayPayment(context.gatewayPaymentId)
-      );
-
-      const mismatch = validateGatewayPayment(
-        remotePayment,
-        context
-      );
-
-      if (mismatch) {
-        await step.run(
-          "mark-payment-validation-review",
-          () => markWebhookReview(webhookEventId, mismatch)
-        );
-
-        return { status: "REVIEW_REQUIRED", code: mismatch };
-      }
-
-      // Captured state takes priority regardless of the webhook event type.
-      if (isCaptured(remotePayment)) {
-        return await step.run(
-          "finalize-captured-payment",
-          () => recordCapturedPayment(context)
-        );
-      }
-
-      // A captured webhook must agree with the current provider state.
-      if (context.eventType === "payment.captured") {
-        await step.run(
-          "mark-captured-event-mismatch",
-          () =>
-            markWebhookReview(
-              webhookEventId,
-              "CAPTURED_WEBHOOK_NOT_CONFIRMED_BY_RAZORPAY"
-            )
-        );
-
-        return { status: "REVIEW_REQUIRED" };
-      }
-
-      if (remotePayment.status === "failed") {
-        return await step.run(
-          "record-failed-attempt",
-          () => recordFailedPayment(context, remotePayment)
-        );
-      }
-
-      if (remotePayment.status === "authorized") {
-        const claim = await step.run(
-          "claim-inventory-reservation",
-          () => claimReservation(context)
-        );
-
-        if (claim.action !== "CAPTURE") {
-          return claim;
-        }
-
-        const captureResult = await step.run(
-          "capture-razorpay-payment",
-          () => captureRazorpayPayment(context)
-        );
-
-        if (captureResult.kind === "CAPTURED") {
-          return await step.run(
-            "finalize-captured-payment",
-            () => recordCapturedPayment(context)
-          );
-        }
-
-        if (captureResult.kind === "FAILED") {
-          return await step.run(
-            "record-failed-attempt",
-            () =>
-              recordFailedPayment(context, captureResult.payment)
-          );
-        }
-
-        await step.run(
-          "mark-capture-review",
-          () =>
-            markCaptureReview(
-              context,
-              captureResult.code ?? "CAPTURE_REQUIRES_REVIEW"
-            )
-        );
-
-        return {
-          status: "REVIEW_REQUIRED",
-          code: captureResult.code,
-        };
-      }
-
-      await step.run(
-        "mark-unexpected-payment-state",
-        () =>
-          markWebhookReview(
-            webhookEventId,
-            "UNEXPECTED_RAZORPAY_PAYMENT_STATE"
-          )
-      );
-
-      return { status: "REVIEW_REQUIRED" };
-    } catch (error) {
-      // The failing step has already used its Inngest retries.
-      // Persist the failure so a reconciler/admin can re-dispatch it.
-      await step.run(
-        "mark-webhook-processing-failed",
-        () => markWebhookFailed(webhookEventId)
-      );
-
-      logger?.error("Razorpay webhook processing failed", {
-        name: error?.name,
-        code: error?.code,
+      await prisma.webhookEvent.update({
+        where: { id: webhook.id },
+        data: {
+          status: "PROCESSING",
+          attempts: { increment: 1 },
+        },
       });
 
-      throw new NonRetriableError(
-        "RAZORPAY_WEBHOOK_PROCESSING_FAILED",
-        { cause: error }
+      const entity = getEntity(webhook.payload);
+
+      if (!entity || !webhook.orderId) {
+        throw new Error("INVALID_STORED_WEBHOOK");
+      }
+
+      const order = await prisma.order.findUnique({
+        where: { id: webhook.orderId },
+        include: { payment: true },
+      });
+      if(!order) {
+        throw new Error("ORDER_NOT_FOUND");
+      }
+      if (!order?.payment) {
+        throw new Error("ORDER_OR_PAYMENT_NOT_FOUND");
+      }
+
+      const reservation = await prisma.inventoryReservation.findUnique({
+        where: { paymentId: order.payment.id },
+      });
+
+      if(!reservation) {
+        throw new Error("RESERVATION_NOT_FOUND");
+      }
+      validateEntity(entity, webhook.eventType, order);
+
+      let result;
+
+      switch (webhook.eventType) {
+        case "payment.authorized":
+          result = await handleAuthorized(
+            order.id,
+            entity,
+            webhook.id
+          );
+          break;
+
+        case "payment.captured":
+          result = await finalizeCapturedPayment({
+            orderId: order.id,
+            gatewayPayment: entity,
+            webhookEventId: webhook.id,
+          });
+          break;
+
+        case "payment.failed":
+          result = await prisma.$transaction(async (tx) => {
+            const {
+              attempt,
+            } = await lockPaymentContext(
+              tx,
+              order.id,
+              entity.id
+            );
+
+            return { attemptId: attempt.id };
+          });
+
+          result = await markAttemptFailed(
+            result.attemptId,
+            entity,
+            webhook.id
+          );
+          break;
+      }
+
+      if (
+        !["PROCESSED", "REVIEW_REQUIRED"].includes(
+          (await prisma.webhookEvent.findUnique({
+            where: { id: webhook.id },
+            select: { status: true },
+          }))?.status
+        )
+      ) {
+        await markWebhook(webhook.id, "PROCESSED");
+      }
+
+      logger.info("Razorpay webhook processed", {
+        webhookEventId,
+        eventType: webhook.eventType,
+        action: result?.action,
+      });
+
+      return result;
+    } catch (error) {
+      await markWebhook(
+        webhook.id,
+        "FAILED",
+        error instanceof Error
+          ? error.message
+          : "UNKNOWN_WEBHOOK_ERROR"
       );
+
+      logger.error("Razorpay webhook processing failed", {
+        webhookEventId,
+        error:
+          error instanceof Error
+            ? error.message
+            : "UNKNOWN_ERROR",
+      });
+
+      throw error;
     }
   }
 );

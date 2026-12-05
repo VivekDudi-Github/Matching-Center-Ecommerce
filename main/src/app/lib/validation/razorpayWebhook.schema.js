@@ -20,7 +20,11 @@ const PaymentEntitySchema = z
     status: z.string().min(1),
     order_id: z.string().min(1),
     created_at: z.number().int().nonnegative().optional(),
-    notes: z.record(z.string(), z.unknown()).nullish(),
+    notes: z.object({
+      storeOrderId: z.string().min(1),
+      razorpayOrderId: z.string().min(1),
+      cutomerId: z.string().min(1),
+    })
   })
   .loose();
 

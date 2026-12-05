@@ -95,7 +95,6 @@ function rupeesToPaise(decimalAmount) {
 export async function POST(request) {
   try {
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-
     if (!secret) {
       console.error("Razorpay webhook secret is not configured");
 
@@ -154,7 +153,7 @@ export async function POST(request) {
         { status: 400 }
       );
     }
-
+    console.log("rawEvent", rawEvent);
     const envelopeResult =
       WebhookEnvelopeSchema.safeParse(rawEvent);
 
@@ -324,14 +323,14 @@ export async function POST(request) {
       duplicate = true;
     }
 
-    // Dispatch only validated, matched payment events.
-    // we need to provide the inngest client here
-    if (webhookRecord && ["PENDING", "FAILED"].includes(webhookRecord.status)) {
+    // Dispatch only validated, matched payment events. 
+    if (Object.hasOwn(SUPPORTED_PAYMENT_EVENTS, eventType) && webhookRecord && ["PENDING", "FAILED"].includes(webhookRecord.status)) {
       try {
         await inngest.send({
           name: "razorpay/webhook.received",
           data: {
             webhookEventId: webhookRecord.id,
+            gatewayOrderId: webhookRecord.gatewayOrderId
           },
         });
       } catch (error) {

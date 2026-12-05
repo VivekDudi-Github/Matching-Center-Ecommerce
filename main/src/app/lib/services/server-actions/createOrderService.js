@@ -121,6 +121,11 @@ export const createorderService = async(data, email, name, SHIPPING) => {
             shipping: total > SHIPPING ? SHIPPING : 0,
             notes: notes,
             addressId: newAddress.id,
+            reservation: {
+              create: {
+                status: "HELD",
+              }
+            }
           }
         });
 
