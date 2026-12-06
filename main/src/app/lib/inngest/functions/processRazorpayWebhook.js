@@ -5,7 +5,7 @@ import Razorpay from "razorpay";
 
 
 const CAPTURE_RETRY_DELAY_MS = 10_000;
-const razorpayInstance = new Razorpay({key_id: process.env.key_id, key_secret: process.env.key_secret});
+const razorpayInstance = new Razorpay({key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET});
 
 
 // Convert Prisma Decimal rupees to integer paise without floats.
@@ -367,13 +367,14 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
 
     const authorizedAt = getAuthorizedAt(entity);
 
+    if (attempt.status === "CAPTURED") {
+      return { action: "ALREADY_CAPTURED" };
+    }
+    
     if(reservation.status !== "HELD") {
       throw new Error("AUTHORIZE_RESERVATION_STATUS_MISMATCH");
     }
 
-    if (attempt.status === "CAPTURED") {
-      return { action: "ALREADY_CAPTURED" };
-    }
 
     const winner = await findWinningAttempt(tx, payment.id);
 
@@ -406,19 +407,6 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
           status: "EXPIRED_UNCAPTURED",
           authorizedAt,
           failureCode: "ORDER_CANCELLED",
-        },
-      });
-
-      return { action: "ORDER_NOT_ELIGIBLE" };
-    }
-
-    if(payment.status === "Expired") {
-      await tx.paymentAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "EXPIRED_UNCAPTURED",
-          authorizedAt,
-          failureCode: "ORDER_EXPIRED",
         },
       });
 
@@ -460,9 +448,8 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
     }
 
     // Only a HELD reservation can be claimed for a new capture.
-    // Use Razorpay's payment creation time, not webhook arrival time.
+    // Use Razorpay's payment creation time.
     if (
-      !reservation ||
       reservation.status !== "HELD" ||
       authorizedAt > order.expireAt
     ) {
@@ -748,23 +735,29 @@ async function markAttemptFailed(
 export const processRazorpayWebhook = inngest.createFunction(
   {
     id: "process-razorpay-webhook",
-    retries: 5,
+    retries: 3,
     concurrency: [
-      { limit: 1, key: "event.data.gatewayOrderId" }, // Sequential per gatewayOrderId
-      { limit: 10 },                             // Max 10 total runs across all gatewayOrderIds at once
+      { limit: 1, key: "event.data.gatewayOrderId" }, 
+      { limit: 10 },
     ],
-  },
-  {
-    event: "razorpay/webhook.received",
+    triggers: {
+      event: "razorpay/webhook.received",
+    }
   },
   async ({ event, logger }) => {
+    const measure = (label, start) => {
+      console.log(`[PAYMENT] ${label}: ${Date.now() - start}ms`);
+    };
+
+
+    let start = Date.now();
     const webhookEventId = event.data.webhookEventId;
 
     const webhook = await prisma.webhookEvent.findUnique({
       where: { id: webhookEventId },
     });
     
-
+    measure("IN_MAIN_FN-FETCH_WEBHOOK", start);
 
     if (!webhook) {
       throw new Error("WEBHOOK_EVENT_NOT_FOUND");
@@ -785,7 +778,8 @@ export const processRazorpayWebhook = inngest.createFunction(
       return { action: "IGNORED" };
     }
 
-    try {
+    start = Date.now();
+    try { 
       await prisma.webhookEvent.update({
         where: { id: webhook.id },
         data: {
@@ -812,9 +806,9 @@ export const processRazorpayWebhook = inngest.createFunction(
       }
 
       const reservation = await prisma.inventoryReservation.findUnique({
-        where: { paymentId: order.payment.id },
+        where: { orderId: order.id },
       });
-
+      measure("IN_MAIN_FN-FETCH_RESERVATION", start);
       if(!reservation) {
         throw new Error("RESERVATION_NOT_FOUND");
       }
@@ -824,22 +818,27 @@ export const processRazorpayWebhook = inngest.createFunction(
 
       switch (webhook.eventType) {
         case "payment.authorized":
+          start = Date.now();
           result = await handleAuthorized(
             order.id,
             entity,
             webhook.id
           );
+          measure("AFTER_AUTHORIZED", start);
           break;
 
         case "payment.captured":
+          start = Date.now();
           result = await finalizeCapturedPayment({
             orderId: order.id,
             gatewayPayment: entity,
             webhookEventId: webhook.id,
           });
+          measure("AFTER_CAPTURED", start);
           break;
 
         case "payment.failed":
+          start = Date.now();
           result = await prisma.$transaction(async (tx) => {
             const {
               attempt,
@@ -857,6 +856,7 @@ export const processRazorpayWebhook = inngest.createFunction(
             entity,
             webhook.id
           );
+          measure("AFTER_FAILED", start);
           break;
       }
 

@@ -58,7 +58,7 @@ function RazorPayCheckout({order}) {
         "notes": {
           "storeOrderId" : `${order.id}`,
           "razorpayOrderId" : `${razorpayOrderId}`,
-          "cutomerId": `${order.customerId}`
+          "customerId": `${order.customerId}`
         },
 
         "theme": { "color": "#3399cc" },

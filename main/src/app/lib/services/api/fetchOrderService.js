@@ -35,7 +35,15 @@ export const fetchOrdersByCustomerIdService = async({customerId, cursor}) => {
             }
           }
         },
-        payment: true
+        payment: {
+          include: {
+            attempts: {
+              orderBy: {
+                createdAt: "desc"
+              }
+            }
+          }
+        }
       }
     });
 

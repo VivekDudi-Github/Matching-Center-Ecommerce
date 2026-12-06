@@ -23,7 +23,7 @@ const PaymentEntitySchema = z
     notes: z.object({
       storeOrderId: z.string().min(1),
       razorpayOrderId: z.string().min(1),
-      cutomerId: z.string().min(1),
+      customerId: z.string().min(1),
     })
   })
   .loose();

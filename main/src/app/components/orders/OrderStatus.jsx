@@ -49,6 +49,71 @@ const paymentConfig = {
   },
 };
 
+const attemptConfig = {
+  CREATED: {
+    label: "Initiated",
+    icon: Clock3,
+    className:
+      "border-amber-900 bg-amber-900 text-amber-200 dark:border-amber-400/50 dark:bg-amber-950/30 dark:text-amber-400",
+  },
+
+  AUTHORIZED: {
+    label: "Authorized",
+    icon: CheckCircle2,
+    className:
+      "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-400",
+  },
+
+  CAPTURE_PENDING: {
+    label: "Capture Pending",
+    icon: HourglassIcon,
+    className:
+      "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-400",
+  },
+
+  CAPTURED: {
+    label: "Captured",
+    icon: CheckCircle2,
+    className:
+      "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-400",
+  },
+
+  FAILED: {
+    label: "Failed",
+    icon: XCircle,
+    className:
+      "border-red-300 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400",
+  },
+
+  EXPIRED_UNCAPTURED: {
+    label: "Expired",
+    icon: XCircle,
+    className:
+      "border-red-300 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400",
+  },
+
+  REFUND_PENDING: {
+    label: "Refund Pending",
+    icon: RotateCcw,
+    className:
+      "border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-900/50 dark:bg-purple-950/30 dark:text-purple-400",
+  },
+
+  REFUNDED: {
+    label: "Refunded",
+    icon: RotateCcw,
+    className:
+      "border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-900/50 dark:bg-purple-950/30 dark:text-purple-400",
+  },
+
+  REVIEW_REQUIRED: {
+    label: "Under Review",
+    icon: HourglassIcon,
+    className:
+      "border-orange-300 bg-orange-50 text-orange-700 dark:border-orange-900/50 dark:bg-orange-950/30 dark:text-orange-400",
+  },
+};
+
 const deliveryConfig = {
   Pending: {
     label: "Delivery Pending",
@@ -111,7 +176,9 @@ export default function OrderStatus({ type, status }) {
   const config = 
     type === "payment"
       ? paymentConfig[status]
-      : deliveryConfig[status];
+      : type === "attempt"
+        ? attemptConfig[status]
+        : deliveryConfig[status];
 
   if (!config) {
     return null;

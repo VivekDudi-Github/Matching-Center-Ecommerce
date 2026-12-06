@@ -37,6 +37,8 @@ export default function OrderSummary({isLoading, status , session, order}) {
     return new Date(order?.expireAt) <= new Date();
   }
 
+  console.log("order", order)
+
   useEffect(() => {
     if(order && order?.expireAt) {
       const diff =  () => {
@@ -55,6 +57,8 @@ export default function OrderSummary({isLoading, status , session, order}) {
       timeOut?.current && clearInterval(timeOut.current);
     }
   }, [order])
+
+  const isPaymentDisabled = (total == 0 || isLoading || status !== "authenticated" || timeLeft <= 1 || order.status === "Cancelled" || order.status === "CancelRequested" ||  paymentStatus === "Paid")
 
   if(!isHyderated) return null;
   return (
@@ -164,9 +168,18 @@ export default function OrderSummary({isLoading, status , session, order}) {
         )}
 
         {order && ( // shows real order final placement
+          isPaymentDisabled ?
+          <button 
+            disabled
+            className="mt-6 flex h-12 w-full items-center  justify-center rounded-xl bg-black text-sm font-semibold disabled:cursor-not-allowed text-white transition hover:opacity-90 dark:bg-white disabled:opacity-50 dark:text-black">
+              {(isLoading || status === "loading") ?
+              <Loader2Icon className="animate-spin"/> 
+              : 
+              paymentStatus === "Paid" ? "Paid"  : timeLeft <= 1 ? "Order Expired" : "Pay Now" 
+              }  
+          </button> :
           <div  
-            disabled={total == 0 || isLoading || status !== "authenticated" || timeLeft <= 1 || paymentStatus === "Paid"} 
-            className="mt-6 flex h-12 w-full items-center justify-center rounded-xl bg-black text-sm font-semibold disabled:cursor-not-allowed text-white transition hover:opacity-90 dark:bg-white disabled:opacity-50 dark:text-black">
+            className="mt-6 flex h-12 w-full items-center  justify-center rounded-xl bg-black text-sm font-semibold disabled:cursor-not-allowed text-white transition hover:opacity-90 dark:bg-white disabled:opacity-50 dark:text-black">
               {(isLoading || status === "loading") ?
               <Loader2Icon className="animate-spin"/> 
               : 

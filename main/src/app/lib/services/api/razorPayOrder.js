@@ -35,10 +35,6 @@ export const razorPayOrderService = async(orderId, session) => {
       currency: "INR",
       receipt: `order_${order.id}`,
       payment_capture: false,
-      notes: {
-        customerId : order.customerId,
-        orderId: order.id,
-      }
     });
 
     if(razorpayOrder?.error && razorpayOrder.error?.code === "BAD_REQUEST_ERROR") throw new ApiError(razorpayOrder?.error?.description , 400);

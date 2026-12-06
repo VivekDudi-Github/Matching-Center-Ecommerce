@@ -18,6 +18,7 @@ import { useState } from "react";
 import OrderItem from "./OrderItem";
 import OrderStatus from "./OrderStatus";
 import OrderActionMenu from "./OrderActionMenu";
+import PaymentAttempts from "./PaymentAttempts";
 import { toast } from "react-toastify";
 
 export default function OrderCard({ order }) {
@@ -192,6 +193,9 @@ export default function OrderCard({ order }) {
           </motion.div>
         
       </div>
+
+      {/* Payment Attempts */}
+      <PaymentAttempts attempts={order?.payment?.attempts} />
 
       {/* Order Total */}
       <div className="border-t border-zinc-400 bg-zinc-50/70 px-4 py-4 dark:border-zinc-700 dark:bg-zinc-900/40 sm:px-5">
