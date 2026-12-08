@@ -4,9 +4,8 @@ import { TryCatch } from '@/app/helpers/TryCatch';
 import { resError, resSuccess } from '@/app/helpers/resObj';
 
 export const updateProductService = async(id, data) => {
-  return await TryCatch(async () => {
     const { title, slug, price, originalPrice, pattern,featured, sku, isPublished, description, width, category, tags, colors,videoIds, images, seoTitle, washCare, seoDescription } = data;
-
+    
     let product = null;
     await prisma.$transaction(async (tx) => {
       const dbTags = await Promise.all(
@@ -90,6 +89,5 @@ export const updateProductService = async(id, data) => {
 
     }, {timeout: 20000});
 
-    return resSuccess(product);
-  })
+    return product;
 }

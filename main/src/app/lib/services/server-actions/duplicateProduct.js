@@ -4,10 +4,6 @@ import { TryCatch } from '@/app/helpers/TryCatch';
 import { resError, resSuccess } from '@/app/helpers/resObj';
 
 export const duplicateproductService = async(id) => {
-  return await TryCatch(async () => {
-    if(!id) return resError("Product Id is missing");
-
-
     const product = await prisma.product.findUnique({
       where: {
         id: id
@@ -74,5 +70,4 @@ export const duplicateproductService = async(id) => {
       }
     });
     return resSuccess(newProduct);
-  })
 }

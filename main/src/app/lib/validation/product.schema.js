@@ -8,8 +8,7 @@ export const newProductFormSchema = z.object({
   slug: z
     .string()
     .trim()
-    .min(1, "Slug is required")
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Invalid slug"),
+    .optional(),
 
   tags: z.array(z.string().trim().min(1)).min(1, "At least one tag is required"),
 
@@ -23,7 +22,7 @@ export const newProductFormSchema = z.object({
   featured: z.boolean(),
 
   isPublished: z.boolean(),
-  sku: z.string().trim().min(1, "SKU is required"),
+  sku: z.string().trim().optional(),
 
   colors: z
     .array(

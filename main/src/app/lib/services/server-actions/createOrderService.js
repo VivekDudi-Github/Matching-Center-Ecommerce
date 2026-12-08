@@ -5,7 +5,7 @@ import { prisma } from '@/app/lib/prisma';
 
 
 export const createorderService = async(data, email, name, SHIPPING) => {
-  return await TryCatch(async () => {
+
     const {phone,address,area,landmark,city,state,pincode,payment,notes, items} = data;
 
     const isDuplicates = () => new Set(items.map(item => item.productId)).size !== items.length;
@@ -166,11 +166,9 @@ export const createorderService = async(data, email, name, SHIPPING) => {
       console.log("error in create order transaction::", error);
       return resError(error?.message ?? "Something went wrong, please try again");
     }
-  })
 }
 
 export const orderCancelService = async (order,session) => {
-  return await TryCatch(async () => {
     if(order.status === "Cancelled") return resSuccess("Order already cancelled");
     const orderExpiry = Date.parse(order.expireAt);
 
@@ -236,5 +234,4 @@ export const orderCancelService = async (order,session) => {
       })
     }
     return resSuccess("Order cancelled");
-  })
 }

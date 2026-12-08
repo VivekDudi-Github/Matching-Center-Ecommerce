@@ -94,8 +94,8 @@ model Settings{
 model Product {
   id              String      @id @default(uuid(7))
   title           String
-  slug            String   @unique
-  sku             String   @unique
+  slug            String?   
+  sku             String?  
   price           Decimal  @db.Decimal(10, 2)
   originalPrice   Decimal  @db.Decimal(10, 2)
   description     String

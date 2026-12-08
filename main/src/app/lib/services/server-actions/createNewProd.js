@@ -5,7 +5,6 @@ import { TryCatch } from '@/app/helpers/TryCatch';
 import { resError, resSuccess } from '@/app/helpers/resObj';
 
 export const createNewProductService = async(data) => {
-  return await TryCatch(async () => {
     const { title, slug, price, originalPrice, pattern,featured, sku, isPublished, description, width, category, tags, colors,videoIds , images, seoTitle, washCare, seoDescription } = data;
 
     const product = await prisma.product.create({
@@ -72,5 +71,4 @@ export const createNewProductService = async(data) => {
       }
     });
     return resSuccess(product);
-  })
 }

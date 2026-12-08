@@ -3,7 +3,6 @@ import { TryCatch } from '@/app/helpers/TryCatch';
 import { resError, resSuccess } from '@/app/helpers/resObj';
 
 export const deleteProductImagesService = async({id}) => {
-  return await TryCatch(async () => {
     let filter = {};
 
     if(id) filter.id = id;
@@ -30,6 +29,5 @@ export const deleteProductImagesService = async({id}) => {
         }
       })
     }
-    return resSuccess(true);
-  })
+    return true;
 }

@@ -47,7 +47,8 @@ function validateEntity(entity, eventType, order) {
     "payment.captured": "captured",
     "payment.failed": "failed",
   }[eventType];
-
+  console.log("expectedStatus", expectedStatus);
+  console.log("entity.status", entity.status);
   if (!expectedStatus || entity.status !== expectedStatus) {
     throw new Error("WEBHOOK_PAYMENT_STATUS_MISMATCH");
   }

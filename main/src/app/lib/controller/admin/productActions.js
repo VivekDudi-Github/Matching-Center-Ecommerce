@@ -13,20 +13,25 @@ import { requireAdmin } from '@/app/helpers/auth';
 
 
 export async function createNewProduct(data) {
-  const parsedData = newProductFormSchema.safeParse(data);
-  if (!parsedData.success) {
-    return resError(parsedData?.error  || "Something went wrong");
-  }
   return await TryCatch( async () => {
+    const parsedData = newProductFormSchema.safeParse(data);
+    if (!parsedData.success) {
+      return resError(parsedData?.error  || "Something went wrong");
+    }
+
     const result = await createNewProductService(parsedData.data);
+    if(!result.success) {
+      return resError(result.message);
+    }
     return resSuccess(serializePrisma(result.data));
-  });
+  }, requireAdmin);
 }
 
 export async function createNewProductImages(productId, image) {
-  if(!productId) return resError("Product Id is missing");
   return await TryCatch( async () => {
-    await prisma.productImages.create({
+  if(!productId) return resError("Product Id is missing");
+  
+    const imageResult = await prisma.productImages.create({
       data: {
         publicId: image.uploadData.publicId,
         url: image.uploadData.url,
@@ -35,17 +40,17 @@ export async function createNewProductImages(productId, image) {
 
       }   
     });
-    return resSuccess(image);
-  });
+    return resSuccess(imageResult);
+  }, requireAdmin);
 }
 
 export async function deleteProductImages({ id} ) {
-  if(!id) return resError("Image id is missing");
-
   return await TryCatch( async () => {
+    if(!id) return resError("Image id is missing");
+
     const result = await deleteProductImagesService({id});
-    return result;
-  });
+    return resSuccess(result);
+  }, requireAdmin);
 }
 
 export const updateProduct = async(id, data) => {
@@ -57,14 +62,15 @@ export const updateProduct = async(id, data) => {
     }
     const result = await updateProductService(id, parsedData.data);
 
-    return resSuccess(serializePrisma(result.data));
+    return resSuccess(serializePrisma(result));
 
-  }, "updateProduct", requireAdmin);
+  }, requireAdmin);
 }
 
-export const deleteProductAction = async(id) => {
-  if(!id) return resError("Product Id is missing");
+export const deleteProductAction = async(id) => { 
   return await TryCatch( async () => {
+    if(!id) return resError("Product Id is missing");
+
     const product = await prisma.product.update({
       where: {
         id: id
@@ -74,7 +80,7 @@ export const deleteProductAction = async(id) => {
       }
     });
     return resSuccess(true);
-  }, "deleteProductAction", requireAdmin);
+  }, requireAdmin);
 }
 
 export const revertDeleteProductAction = async(id) => {
@@ -93,9 +99,13 @@ export const revertDeleteProductAction = async(id) => {
 }
 
 export const duplicateProductAction = async(id) => {
-  if(!id) return resError("Product Id is missing");
   return await TryCatch( async () => {
+  if(!id) return resError("Product Id is missing");
+  
     const result = await duplicateproductService(id);
+    if(!result.success) {
+      return resError(result.message);
+    }
 
     return resSuccess(serializePrisma(result.data));
   }, requireAdmin);
