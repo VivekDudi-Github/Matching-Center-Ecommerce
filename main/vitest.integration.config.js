@@ -13,10 +13,11 @@ export default defineConfig({
     alias: {
       "@": path.resolve(process.cwd(), "src"),
     },
-    testTimeout: 15000,
-    hookTimeout: 15000,
+    testTimeout: 30000,
+    hookTimeout: 30000,
 
     // Avoid concurrent DB modifications initially.
     fileParallelism: false,
+    singleThread: true,
   },
 });

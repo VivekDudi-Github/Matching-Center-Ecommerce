@@ -10,7 +10,21 @@
 
 export const plainPayment = {
   amount : 330,
-  status : "authorized",
   method : "UPI",
   gatewayOrderId : "order_DaZlswtdcn9UXV",
+};
+
+export const plainPaymentAttempt = {
+  amount: 330,
+  currency: "INR",
+  status: "CREATED",
+};
+
+export const paymentAttemptStatuses = {
+  CREATED: "CREATED",
+  CAPTURE_PENDING: "CAPTURE_PENDING",
+  CAPTURED: "CAPTURED",
+  FAILED: "FAILED",
+  EXPIRED_UNCAPTURED: "EXPIRED_UNCAPTURED",
+  REVIEW_REQUIRED: "REVIEW_REQUIRED",
 };

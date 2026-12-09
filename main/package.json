@@ -11,9 +11,10 @@
     "test": "vitest",
 
     "inngest": "npx inngest-cli@latest dev --poll-interval 20",
-    
+    "test:db": "npx prisma@7 dev --name=\"mydb\"",
+
     "test:unit": "vitest run --config vitest.unit.config.js",
-    "test:unit:watch": "vitest --config vitest.unit.config.js",
+    "test:unit:watch": "vitest --config vitest.unit.config.js", 
 
     "test:integration": "vitest run --config vitest.integration.config.js",
     "test:integration:watch": "vitest --config vitest.integration.config.js",
@@ -21,7 +22,7 @@
     "test:unit:run": "vitest run --config vitest.unit.config.js",
     "test:integration:run": "vitest run --config vitest.integration.config.js",
 
-    "test:db:migrate": "dotenv -e .env.test -- npx prisma migrate deploy",
+    "test:db:migrate": "node -e \"if (!require('fs').existsSync('.env.test')) throw new Error('.env.test not found')\" && dotenv -e .env.test -- npx prisma migrate deploy",
     "test:watch": "vitest --watch"
   },
   "overrides": {

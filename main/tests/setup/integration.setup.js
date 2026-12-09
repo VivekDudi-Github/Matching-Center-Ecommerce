@@ -1,7 +1,7 @@
 import { config } from "dotenv";
 
 config({
-  path: "./.env",
+  path: "./.env.test",
   override: true,
   quiet: true,
 });

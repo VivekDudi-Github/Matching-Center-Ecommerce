@@ -1,4 +1,4 @@
-import { prisma } from "../../src/app/lib/prisma";
+import { prisma } from "../../src/app/lib/prisma.js";
 
 
 export async function cleanupDatabase() {
@@ -9,5 +9,6 @@ export async function cleanupDatabase() {
   await prisma.payment.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.address.deleteMany();
   await prisma.customer.deleteMany();
 }

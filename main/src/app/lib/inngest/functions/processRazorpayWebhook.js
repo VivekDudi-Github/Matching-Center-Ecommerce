@@ -218,7 +218,6 @@ async function finalizeCapturedPayment({
       orderId,
       gatewayPayment.id
     );
-
     if (
       gatewayPayment.status !== "captured" ||
       gatewayPayment.captured !== true ||
@@ -497,7 +496,7 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
       amountPaise: toPaise(attempt.amount),
     };
   });
-
+  console.log("result", result.action)
   if (
     !["CAPTURE", "RECONCILE_CAPTURE"].includes(result.action)
   ) {
@@ -749,7 +748,7 @@ export const processRazorpayWebhook = inngest.createFunction(
     const measure = (label, start) => {
       console.log(`[PAYMENT] ${label}: ${Date.now() - start}ms`);
     };
-
+ 
 
     let start = Date.now();
     const webhookEventId = event.data.webhookEventId;
