@@ -41,33 +41,40 @@ function getAuthorizedAt(entity) {
   return new Date(entity.created_at * 1000);
 }
 
-function validateEntity(entity, eventType, order) {
+function validateEntity(entity, eventType, order, webhook) {
   const expectedStatus = {
     "payment.authorized": "authorized",
     "payment.captured": "captured",
     "payment.failed": "failed",
   }[eventType];
-  console.log("expectedStatus", expectedStatus);
-  console.log("entity.status", entity.status);
   if (!expectedStatus || entity.status !== expectedStatus) {
     throw new Error("WEBHOOK_PAYMENT_STATUS_MISMATCH");
   }
 
   if (
-    !entity.id ||
-    !entity.order_id ||
+    !entity?.id ||
+    !entity?.order_id ||
     entity.order_id !== order.payment?.gatewayOrderId ||
-    entity.currency !== "INR" ||
-    Number(entity.amount) !== toPaise(order.payment.amount)
+    webhook.gatewayPaymentId !== entity.id ||
+    webhook.gatewayOrderId !== entity.order_id
   ) {
+    console.log("webhook.gatewayPaymentId !== entity.id", webhook.gatewayPaymentId , entity.id);
     throw new Error("WEBHOOK_PAYMENT_IDENTITY_MISMATCH");
+  }
+  if(entity.currency !== "INR" ){
+    throw new Error("CURRENCY_MISMATCH");
+  }
+
+
+  if(Number(entity.amount) !== toPaise(order.payment.amount)){
+    throw new Error("WEBHOOK_AMOUNT_MISMATCH");
   }
 
   if (
     !entity.notes?.storeOrderId ||
     entity.notes.storeOrderId !== order.id
   ) {
-    throw new Error("WEBHOOK_ORDER_ID_MISMATCH");
+    throw new Error("WEBHOOK_NOTES_ORDER_ID_MISMATCH");
   }
 
   if (
@@ -285,7 +292,7 @@ async function finalizeCapturedPayment({
         }
       });
     }
-
+    console.log("Payment updating...")
     // Captured is a financial fact. Record it even if the
     // reservation was released or the order was cancelled.
     if (payment.status !== "Refunded") {
@@ -370,11 +377,28 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
     if (attempt.status === "CAPTURED") {
       return { action: "ALREADY_CAPTURED" };
     }
-    
-    if(reservation.status !== "HELD") {
-      throw new Error("AUTHORIZE_RESERVATION_STATUS_MISMATCH");
+    if ( attempt.status === "CAPTURE_PENDING") {
+      const requestedAt = attempt.captureRequestedAt?.getTime() ?? 0;
+
+      if (Date.now() - requestedAt < CAPTURE_RETRY_DELAY_MS) {
+        return { action: "CAPTURE_IN_PROGRESS" };
+      }
+
+      // Claim the retry while holding the row lock.
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          captureRequestedAt: new Date(),
+        },
+      });
+
+      return {
+        action: "RECONCILE_CAPTURE",
+        attemptId: attempt.id,
+      };
     }
 
+    
 
     const winner = await findWinningAttempt(tx, payment.id);
 
@@ -421,31 +445,19 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
       },
     });
     if(anyCapturingAttempt){
+      await tx.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "EXPIRED_UNCAPTURED",
+          captureRequestedAt: new Date(),
+        },
+      });
       return {
         action: "RECONCILE_CAPTURE",
         attemptId: anyCapturingAttempt.id,
       };
     };
-    if ( attempt.status === "CAPTURE_PENDING") {
-      const requestedAt = attempt.captureRequestedAt?.getTime() ?? 0;
 
-      if (Date.now() - requestedAt < CAPTURE_RETRY_DELAY_MS) {
-        return { action: "CAPTURE_IN_PROGRESS" };
-      }
-
-      // Claim the retry while holding the row lock.
-      await tx.paymentAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          captureRequestedAt: new Date(),
-        },
-      });
-
-      return {
-        action: "RECONCILE_CAPTURE",
-        attemptId: attempt.id,
-      };
-    }
 
     // Only a HELD reservation can be claimed for a new capture.
     // Use Razorpay's payment creation time.
@@ -462,6 +474,10 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
       });
 
       return { action: "RESERVATION_NOT_ELIGIBLE" };
+    }
+
+    if(reservation.status !== "HELD") {
+      throw new Error("AUTHORIZE_RESERVATION_STATUS_MISMATCH");
     }
 
     const now = new Date();
@@ -517,7 +533,7 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
     const remote = await razorpayInstance.payments.fetch(
       attempt.gatewayPaymentId
     );
-
+    console.log("remote", remote);
     if (remote.status === "captured" && remote.captured === true) {
       return finalizeCapturedPayment({
         orderId,
@@ -812,8 +828,8 @@ export const processRazorpayWebhook = inngest.createFunction(
       if(!reservation) {
         throw new Error("RESERVATION_NOT_FOUND");
       }
-      validateEntity(entity, webhook.eventType, order);
-
+      validateEntity(entity, webhook.eventType, order,webhook);
+      
       let result;
 
       switch (webhook.eventType) {
@@ -878,6 +894,9 @@ export const processRazorpayWebhook = inngest.createFunction(
       });
 
       return result;
+
+
+
     } catch (error) {
       await markWebhook(
         webhook.id,
@@ -894,7 +913,7 @@ export const processRazorpayWebhook = inngest.createFunction(
             ? error.message
             : "UNKNOWN_ERROR",
       });
-
+      console.log("ERROR:",error?.message);
       throw error;
     }
   }

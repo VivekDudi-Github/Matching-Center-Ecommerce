@@ -1,10 +1,11 @@
+import { expect } from "vitest";
 import { prisma } from "../../src/app/lib/prisma.js";
+
 
 export async function verifyWebhookReviewRequired(webhookId, expectedError) {
   const webhook = await prisma.webhookEvent.findUnique({
     where: { id: webhookId },
   });
-
   expect(webhook.status).toBe("REVIEW_REQUIRED");
   expect(webhook.lastError).toBe(expectedError);
 }
@@ -23,7 +24,7 @@ export async function verifyWebhookFailed(webhookId, expectedError) {
   const webhook = await prisma.webhookEvent.findUnique({
     where: { id: webhookId },
   });
-
+  console.log("webhook", expectedError, webhook);
   expect(webhook.status).toBe("FAILED");
   expect(webhook.lastError).toBe(expectedError);
 }

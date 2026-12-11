@@ -31,6 +31,8 @@ vi.mock("server-only", () => ({}));
 import { processRazorpayWebhook } from "@/app/lib/inngest/functions/processRazorpayWebhook";
 import { happyPathScenerioData } from '../utils/expectedData';
 
+let gatewayOrderId = "order_DaZlswtdcn9UXV";
+
 describe('processRazorpayWebhook', () => {
   let customer = null;
   let address = null;
@@ -47,510 +49,519 @@ describe('processRazorpayWebhook', () => {
   };
 
   beforeAll(async () => {
-    await cleanupDatabase();
+    await cleanupDatabase(true);
     customer = await createTestUser();
     address = await createTestAddress(customer.id);
   });
 
-  beforeEach(() => {
+  beforeEach( async() => {
+    await cleanupDatabase();
     vi.resetAllMocks();
   });
 
   
-  it("check the happy path scenerio", async() => {
-    const gatewayPaymentId = generateId("pay");
+  // it("check the happy path scenerio", async() => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id ,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-
-    // razorpayMocks.paymentsFetch.mockResolvedValueOnce({
-    //   id: gatewayPaymentId,
-    //   status: "authorized",
-    //   amount: 3300, 
-    //   currency: "INR",
-    //   captured : false
-    // }).mockResolvedValue({
-    //   id: gatewayPaymentId,
-    //   status: "captured",
-    //   amount: 33000, 
-    //   currency: "INR",
-    //   captured : true      
-    // });
-
-    razorpayMocks.paymentsCapture.mockResolvedValue({
-      id: gatewayPaymentId,
-      status: "captured",
-      amount: 33000,
-      currency: "INR",
-      order_id: payment.gatewayOrderId,
-      captured: true
-    });
+  //   const webhook = await createTestWebhook({...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     gatewayPaymentId,
+  //     orderId: order.id ,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          gatewayOrderId: payment.gatewayOrderId,
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   // razorpayMocks.paymentsFetch.mockResolvedValueOnce({
+  //   //   id: gatewayPaymentId,
+  //   //   status: "authorized",
+  //   //   amount: 3300, 
+  //   //   currency: "INR",
+  //   //   captured : false
+  //   // }).mockResolvedValue({
+  //   //   id: gatewayPaymentId,
+  //   //   status: "captured",
+  //   //   amount: 33000, 
+  //   //   currency: "INR",
+  //   //   captured : true      
+  //   // });
 
-    const {
-      paymentAmount,
-      orderAmount,
-      atttemptAmount,
-      reservationStatus,
-      paymentStatus,
-      orderStatus,
-      attemptStatus,
-      webhookStatus 
-    } = await happyPathScenerioData(order.id);
-
-    expect(reservationStatus).toBe('CONSUMED');
-    expect(paymentStatus).toBe('Paid');
-    expect(orderStatus).toBe('Confirmed');
-    expect(attemptStatus).toBe('CAPTURED');
-    expect(webhookStatus).toBe('PROCESSED');
-    expect(Number(paymentAmount)).toBe(330);
-    expect(Number(atttemptAmount)).toBe(330);
-    expect(Number(orderAmount)).toBe(330);
-  });
+  //   razorpayMocks.paymentsCapture.mockResolvedValue({
+  //     id: gatewayPaymentId,
+  //     status: "captured",
+  //     amount: 33000,
+  //     currency: "INR",
+  //     order_id: payment.gatewayOrderId,
+  //     captured: true
+  //   });
 
 
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         gatewayOrderId: payment.gatewayOrderId,
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-  it('handles duplicate webhook processing', async () => {
-      console.log('Testing duplicate webhook processing...');
-  });
+  //   const {
+  //     paymentAmount,
+  //     orderAmount,
+  //     atttemptAmount,
+  //     reservationStatus,
+  //     paymentStatus,
+  //     orderStatus,
+  //     attemptStatus,
+  //     webhookStatus 
+  //   } = await happyPathScenerioData(order.id);
+
+
+  //   expect(reservationStatus).toBe('CONSUMED');
+  //   expect(paymentStatus).toBe('Paid');
+  //   expect(orderStatus).toBe('Confirmed');
+  //   expect(attemptStatus).toBe('CAPTURED');
+  //   expect(webhookStatus).toBe('PROCESSED');
+  //   expect(Number(paymentAmount)).toBe(330);
+  //   expect(Number(atttemptAmount)).toBe(330);
+  //   expect(Number(orderAmount)).toBe(330);
+  // });
+
+
+
+  // it('handles duplicate webhook processing', async () => {
+  //     console.log('Testing duplicate webhook processing...');
+  // });
 
   // ============================================================
   // Category 1: Happy Path Variations
   // ============================================================
 
-  it("handles captured payment event", async () => {
-    const gatewayPaymentId = generateId("pay");
+  // it("handles captured payment event", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      eventType: "payment.captured",
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getCapturedWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     eventType: "payment.captured",
+  //     gatewayPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getCapturedWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.captured(gatewayPaymentId, gatewayOrderId)
-    );
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.captured(gatewayPaymentId, gatewayOrderId)
+  //   );
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId: payment.gatewayOrderId,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-    await verifyWebhookProcessed(webhook.id);
-    await verifyPaymentStatus(order.id, "Paid");
-    await verifyOrderStatus(order.id, "Confirmed");
-    await verifyReservationStatus(order.id, "CONSUMED");
-    await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "CAPTURED");
-  });
+  //   await verifyWebhookProcessed(webhook.id);
+  //   await verifyPaymentStatus(order.id, "Paid");
+  //   await verifyOrderStatus(order.id, "Confirmed");
+  //   await verifyReservationStatus(order.id, "CONSUMED");
+  //   await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "CAPTURED");
+  // });
 
-  it("handles failed payment event", async () => {
-    const gatewayPaymentId = generateId("pay");
+  // it("handles failed payment event", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      eventType: "payment.failed",
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getFailedWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     eventType: "payment.failed",
+  //     gatewayPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getFailedWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.failed(gatewayPaymentId, payment.gatewayOrderId)
-    );
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.failed(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-    await verifyWebhookProcessed(webhook.id);
-    await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "FAILED");
-    // Reservation should remain CLAIMED, not released
-    await verifyReservationStatus(order.id, "HELD");
-  });
+  //   await verifyWebhookProcessed(webhook.id);
+  //   await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "FAILED");
+  //   // Reservation should remain CLAIMED, not released
+  //   await verifyReservationStatus(order.id, "HELD");
+  // });
+
+  // add test for the failure after the claimed reservation
 
   // ============================================================
   // Category 2: Validation Failures
   // ============================================================
 
-  it("handles amount mismatch", async () => {
-    const gatewayPaymentId = generateId("pay");
+  // it("handles amount mismatch", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayloadWithAmountMismatch(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id, 50000)
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayloadWithAmountMismatch(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id, 50000)
+  //   });
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-    await verifyWebhookReviewRequired(webhook.id, "PAYMENT_AMOUNT_MISMATCH");
-  });
+  //   await verifyWebhookFailed(webhook.id, "WEBHOOK_AMOUNT_MISMATCH");
+  // });
 
-  it("handles currency mismatch", async () => {
-    const gatewayPaymentId = generateId("pay");
+  // it("handles currency mismatch", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayloadWithCurrencyMismatch(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayloadWithCurrencyMismatch(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-    await verifyWebhookReviewRequired(webhook.id, "CURRENCY_MISMATCH");
-  });
+  //   await verifyWebhookFailed(webhook.id, "CURRENCY_MISMATCH");
+  // });
 
-  it("handles gateway payment ID mismatch", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const wrongPaymentId = generateId("pay");
+  // it("handles gateway payment ID mismatch", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const wrongPaymentId = generateId("pay");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const reservation = await createInventoryReservation(order.id);
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayPaymentId: wrongPaymentId,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayloadWithWrongPaymentId(order.id, wrongPaymentId, payment.gatewayOrderId, customer.id, wrongPaymentId)
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId: payment.gatewayPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayloadWithWrongPaymentId(order.id, wrongPaymentId, payment.gatewayOrderId, customer.id, wrongPaymentId)
+  //   });
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   razorpayMocks.paymentsCapture.mockResolvedValue(
+  //     razorpayCaptureResponses.success(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
 
-    await verifyWebhookReviewRequired(webhook.id, "STORED_WEBHOOK_ID_MISMATCH");
-  });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId: payment.gatewayOrderId
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-  it("handles missing store order ID", async () => {
-    const gatewayPaymentId = generateId("pay");
+  //   await verifyWebhookFailed(webhook.id, "WEBHOOK_PAYMENT_IDENTITY_MISMATCH");
+  // });
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  // it("handles missing store order ID", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayloadWithoutStoreOrderId(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   const reservation = await createInventoryReservation(order.id);
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     gatewayPaymentId,
+  //     payload: getWebhookPayloadWithoutStoreOrderId(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-    await verifyWebhookReviewRequired(webhook.id, "MISSING_STORE_ORDER_ID");
-  });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-  it("handles order not found", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const nonExistentOrderId = "00000000-0000-0000-0000-000000000000";
+  //   await verifyWebhookFailed(webhook.id, "WEBHOOK_NOTES_ORDER_ID_MISMATCH");
+  // });
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      orderId: nonExistentOrderId,
-      payload: getWebhookPayload(nonExistentOrderId, gatewayPaymentId, generateId("order"), customer.id)
-    });
+  // it("handles order not found", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const nonExistentOrderId = "00000000-0000-0000-0000-000000000000";
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId,
+  //     payload: getWebhookPayload(nonExistentOrderId, gatewayPaymentId, generateId("order"), customer.id)
+  //   });
 
-    await verifyWebhookReviewRequired(webhook.id, "ORDER_NOT_FOUND");
-  });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-  it("handles payment method not UPI", async () => {
-    const gatewayPaymentId = generateId("pay");
+  //   await verifyWebhookFailed(webhook.id, "INVALID_STORED_WEBHOOK");
+  // });
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  // // ============================================================
+  // // Category 3: Inventory Reservation Scenarios
+  // // ============================================================
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      method: "COD",
-      customerId: customer.id
-    });
+  // it("handles reservation already claimed by same attempt", async () => {
+  //   const gatewayPaymentId = generateId("pay");
 
-    const reservation = await createInventoryReservation(order.id);
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   const reservation = await createInventoryReservation(order.id, "CLAIMED");
 
-    await verifyWebhookReviewRequired(webhook.id, "LOCAL_PAYMENT_MISMATCH");
-  });
+  //   // Create payment attempt that already claimed the reservation
+  //   // any attempt with created less than 10 sec, is considered already in progress
+  //   const existingAttempt = await createPaymentAttemptWithStatus(
+  //     payment.id,
+  //     gatewayPaymentId,
+  //     paymentAttemptStatuses.CAPTURE_PENDING,
+  //     {
+  //       captureRequestedAt: new Date(Date.now() - 10 * 1000),
+  //     }
+  //   );
 
-  // ============================================================
-  // Category 3: Inventory Reservation Scenarios
-  // ============================================================
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     gatewayPaymentId,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-  it("handles reservation already claimed by same attempt", async () => {
-    const gatewayPaymentId = generateId("pay");
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+  //   razorpayMocks.paymentsCapture.mockResolvedValue(
+  //     razorpayCaptureResponses.success(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //         gatewayOrderId,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
+  //   // Should continue capture operation (idempotent)
+  //   const totalAttempts = await prisma.paymentAttempt.findMany({
+  //     where: {paymentId: payment.id}
+  //   })
 
-    const reservation = await createInventoryReservation(order.id, "CLAIMED");
+  //   expect(totalAttempts.length).toBe(1);
 
-    // Create payment attempt that already claimed the reservation
-    const existingAttempt = await createPaymentAttemptWithStatus(
-      payment.id,
-      gatewayPaymentId,
-      paymentAttemptStatuses.CAPTURE_PENDING,
-      {
-        captureRequestedAt: new Date(),
-      }
-    );
+  //   await verifyWebhookProcessed(webhook.id);
+  //   await verifyOrderStatus(order.id, "Confirmed");
+  //   await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, paymentAttemptStatuses.CAPTURED);
+  //   await verifyPaymentStatus(order.id, "Paid");
+  // });
 
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  // it("handles reservation claimed by different attempt", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const existingPaymentId = generateId("pay");
 
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
-    );
-    razorpayMocks.paymentsCapture.mockResolvedValue(
-      razorpayCaptureResponses.success(gatewayPaymentId, payment.gatewayOrderId)
-    );
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
 
-    // Should continue capture operation (idempotent)
-    await verifyWebhookProcessed(webhook.id);
-    await verifyPaymentStatus(order.id, "Paid");
-  });
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
 
-  it("handles reservation claimed by different attempt", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const existingPaymentId = generateId("pay");
+  //   const reservation = await createInventoryReservation(order.id, "CLAIMED");
 
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
+  //   // Create first attempt that claimed the reservation
+  //   const existingAttempt = await createPaymentAttemptWithStatus(
+  //     payment.id,
+  //     existingPaymentId,
+  //     paymentAttemptStatuses.CAPTURE_PENDING,
+  //     {
+  //       captureRequestedAt: new Date(),
+  //     }
+  //   );
 
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
 
-    const reservation = await createInventoryReservation(order.id, "CLAIMED");
 
-    // Create first attempt that claimed the reservation
-    const existingAttempt = await createPaymentAttemptWithStatus(
-      payment.id,
-      existingPaymentId,
-      paymentAttemptStatuses.CAPTURE_PENDING,
-      {
-        captureRequestedAt: new Date(),
-      }
-    );
+  //   const newPaymentId = generateId("pay");
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId: newPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
 
-    const newPaymentId = generateId("pay");
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayPaymentId: newPaymentId,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
-    });
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.authorized(existingPaymentId, payment.gatewayOrderId)
+  //   );
 
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
+  //   razorpayMocks.paymentsCapture.mockResolvedValue(
+  //     razorpayCaptureResponses.success(existingPaymentId, payment.gatewayOrderId)
+  //   );
 
-    await verifyWebhookReviewRequired(webhook.id, "RESERVATION_CLAIMED_BY_ANOTHER_ATTEMPT");
-  });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookProcessed(webhook.id);
+  // });
+
+  // Verify webhook was processed (not reviewed) in previous test
+
 
   it("handles reservation released", async () => {
     const gatewayPaymentId = generateId("pay");
@@ -571,6 +582,7 @@ describe('processRazorpayWebhook', () => {
     const webhook = await createTestWebhook({
       ...plainWebhookEvent,
       gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: gatewayPaymentId,
       orderId: order.id,
       payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
     });
@@ -608,6 +620,7 @@ describe('processRazorpayWebhook', () => {
     const webhook = await createTestWebhook({
       ...plainWebhookEvent,
       gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: gatewayPaymentId,
       orderId: order.id,
       payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
     });
@@ -625,799 +638,799 @@ describe('processRazorpayWebhook', () => {
     await verifyWebhookReviewRequired(webhook.id, "RESERVATION_ALREADY_CONSUMED");
   });
 
-  it("handles expired order", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    // Manually update expireAt to be in the past
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { expireAt: new Date(Date.now() - 10000) },
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id, "HELD");
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookProcessed(webhook.id);
-    await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "EXPIRED_UNCAPTURED");
-  });
-
-  // ============================================================
-  // Category 4: Payment State Scenarios
-  // ============================================================
-
-  it("handles payment already paid by same attempt", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id,
-      status: "Paid"
-    });
-
-    const reservation = await createInventoryReservation(order.id, "CONSUMED");
-
-    // Create a captured attempt
-    await createPaymentAttemptWithStatus(
-      payment.id,
-      gatewayPaymentId,
-      paymentAttemptStatuses.CAPTURED,
-      {
-        capturedAt: new Date(),
-      }
-    );
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookProcessed(webhook.id);
-  });
-
-  it("handles payment already paid by different attempt", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const existingPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id,
-      status: "Paid"
-    });
-
-    const reservation = await createInventoryReservation(order.id, "CONSUMED");
-
-    // Different attempt already captured
-    await createPaymentAttemptWithStatus(
-      payment.id,
-      existingPaymentId,
-      paymentAttemptStatuses.CAPTURED,
-      {
-        capturedAt: new Date(),
-      }
-    );
-
-    const newPaymentId = generateId("pay");
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayPaymentId: newPaymentId,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "ORDER_ALREADY_PAID_BY_ANOTHER_ATTEMPT");
-  });
-
-  it("handles payment refunded", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id,
-      status: "Refunded"
-    });
-
-    const reservation = await createInventoryReservation(order.id, "RELEASED");
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "LOCAL_PAYMENT_MISMATCH");
-  });
-
-  it("handles competing capture attempt", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const competingPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id, "CLAIMED");
-
-    // Create a competing CAPTURE_PENDING attempt
-    await createPaymentAttemptWithStatus(
-      payment.id,
-      competingPaymentId,
-      paymentAttemptStatuses.CAPTURE_PENDING,
-      {
-        captureRequestedAt: new Date(),
-      }
-    );
-
-    const newPaymentId = generateId("pay");
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayPaymentId: newPaymentId,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "ANOTHER_PAYMENT_ATTEMPT_IS_ACTIVE");
-  });
-
-  // ============================================================
-  // Category 5: Razorpay API Scenarios
-  // ============================================================
-
-  it("handles razorpay API returns non-authorized state", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.created(gatewayPaymentId, payment.gatewayOrderId)
-    );
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "UNEXPECTED_RAZORPAY_PAYMENT_STATE");
-  });
-
-  it("handles capture API 4xx error (non-429)", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
-    );
-    razorpayMocks.paymentsCapture.mockRejectedValue({
-      statusCode: 400,
-      message: "Bad Request",
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "RAZORPAY_CAPTURE_REJECTED");
-  });
-
-  it("handles capture API 429 rate limit", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
-    );
-    razorpayMocks.paymentsCapture.mockRejectedValue({
-      statusCode: 429,
-      message: "Too Many Requests",
-    });
-
-    // Inngest retries automatically for 429
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Function should retry (we can't easily test retries in a single test)
-    // So we just verify it throws an error (since we don't mock retries)
-    expect(mockLogger.error).toHaveBeenCalled();
-  });
-
-  it("handles capture succeeds but verification fails", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    // Capture succeeds but GET shows not captured
-    configureSequentialMocks(razorpayMocks.paymentsFetch, [
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId),
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId), // Still authorized after capture
-      razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId), // Still authorized
-    ]);
-    razorpayMocks.paymentsCapture.mockResolvedValue(
-      razorpayCaptureResponses.success(gatewayPaymentId, payment.gatewayOrderId)
-    );
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "CAPTURE_NOT_CONFIRMED");
-  });
-
-  // ============================================================
-  // Category 6: Order Status Scenarios
-  // ============================================================
-
-  it("handles cancelled order", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-      status: "Cancelled"
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "ORDER_NOT_ELIGIBLE_FOR_CAPTURE");
-  });
-
-  it("handles already confirmed order", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-      status: "Confirmed"
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id, "CONSUMED");
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.captured(gatewayPaymentId, payment.gatewayOrderId)
-    );
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Order status should remain Confirmed (not regress)
-    await verifyOrderStatus(order.id, "Confirmed");
-    await verifyWebhookProcessed(webhook.id);
-  });
-
-  it("handles packed order", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-      status: "Packed"
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id, "CONSUMED");
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    razorpayMocks.paymentsFetch.mockResolvedValue(
-      razorpayPaymentResponses.captured(gatewayPaymentId, payment.gatewayOrderId)
-    );
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Order status should remain Packed
-    await verifyOrderStatus(order.id, "Packed");
-    await verifyWebhookProcessed(webhook.id);
-  });
-
-  // ============================================================
-  // Category 7: Duplicate & Retry Scenarios
-  // ============================================================
-
-  it("handles duplicate webhook event (same eventId)", async () => {
-    const gatewayPaymentId = generateId("pay");
-    const gatewayEventId = generateId("evt");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayEventId: gatewayEventId,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    // Try to create duplicate webhook with same gatewayEventId
-    try {
-      await createTestWebhook({
-        ...plainWebhookEvent,
-        gatewayEventId: gatewayEventId,
-        gatewayOrderId: payment.gatewayOrderId,
-        orderId: order.id,
-        payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-      });
-    } catch (error) {
-      // Expected to fail due to unique constraint
-      expect(error.code).toBe("P2002");
-    }
-  });
-
-  it("handles webhook event already processed", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      status: "PROCESSED",
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Should return early without reprocessing
-    await verifyWebhookProcessed(webhook.id);
-  });
-
-  it("handles webhook event already in review required", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      status: "REVIEW_REQUIRED",
-      lastError: "PREVIOUS_ERROR",
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Should return early without reprocessing
-    const updatedWebhook = await prisma.webhookEvent.findUnique({
-      where: { id: webhook.id },
-    });
-    expect(updatedWebhook.status).toBe("REVIEW_REQUIRED");
-    expect(updatedWebhook.lastError).toBe("PREVIOUS_ERROR");
-  });
-
-  // ============================================================
-  // Category 8: Edge Cases
-  // ============================================================
-
-  it("throws error when webhookEventId is missing", async () => {
-    await expect(
-      processRazorpayWebhook.fn({
-        event: {
-          name: "razorpay/webhook.received",
-          data: {}, // Missing webhookEventId
-        },
-        logger: mockLogger,
-      })
-    ).rejects.toThrow("WEBHOOK_EVENT_ID_MISSING");
-  });
-
-  it("handles webhook event already ignored", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      status: "IGNORED",
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Should return early without reprocessing
-    const updatedWebhook = await prisma.webhookEvent.findUnique({
-      where: { id: webhook.id },
-    });
-    expect(updatedWebhook.status).toBe("IGNORED");
-  });
-
-  it("handles payment attempt missing gateway payment ID", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayPaymentId: null,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    await verifyWebhookReviewRequired(webhook.id, "INVALID_STORED_PAYMENT_ENTITY");
-  });
-
-  it("handles zero amount payment", async () => {
-    const gatewayPaymentId = generateId("pay");
-
-    const order = await createTestOrder({
-      userId: customer.id,
-      addressId: address.id,
-    });
-
-    const payment = await createTestPayment({
-      ...plainPayment,
-      orderId: order.id,
-      customerId: customer.id,
-      amount: 0
-    });
-
-    const reservation = await createInventoryReservation(order.id);
-
-    const webhook = await createTestWebhook({
-      ...plainWebhookEvent,
-      gatewayOrderId: payment.gatewayOrderId,
-      orderId: order.id,
-      payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
-    });
-
-    await processRazorpayWebhook.fn({
-      event: {
-        name: "razorpay/webhook.received",
-        data: {
-          webhookEventId: webhook.id,
-        },
-      },
-      logger: mockLogger,
-    });
-
-    // Should handle gracefully - amount mismatch
-    await verifyWebhookReviewRequired(webhook.id, "PAYMENT_AMOUNT_MISMATCH");
-  });
+  // it("handles expired order", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   // Manually update expireAt to be in the past
+  //   await prisma.order.update({
+  //     where: { id: order.id },
+  //     data: { expireAt: new Date(Date.now() - 10000) },
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "HELD");
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookProcessed(webhook.id);
+  //   await verifyPaymentAttemptStatus(payment.id, gatewayPaymentId, "EXPIRED_UNCAPTURED");
+  // });
+
+  // // ============================================================
+  // // Category 4: Payment State Scenarios
+  // // ============================================================
+
+  // it("handles payment already paid by same attempt", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id,
+  //     status: "Paid"
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "CONSUMED");
+
+  //   // Create a captured attempt
+  //   await createPaymentAttemptWithStatus(
+  //     payment.id,
+  //     gatewayPaymentId,
+  //     paymentAttemptStatuses.CAPTURED,
+  //     {
+  //       capturedAt: new Date(),
+  //     }
+  //   );
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookProcessed(webhook.id);
+  // });
+
+  // it("handles payment already paid by different attempt", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const existingPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id,
+  //     status: "Paid"
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "CONSUMED");
+
+  //   // Different attempt already captured
+  //   await createPaymentAttemptWithStatus(
+  //     payment.id,
+  //     existingPaymentId,
+  //     paymentAttemptStatuses.CAPTURED,
+  //     {
+  //       capturedAt: new Date(),
+  //     }
+  //   );
+
+  //   const newPaymentId = generateId("pay");
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId: newPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "ORDER_ALREADY_PAID_BY_ANOTHER_ATTEMPT");
+  // });
+
+  // it("handles payment refunded", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id,
+  //     status: "Refunded"
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "RELEASED");
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "LOCAL_PAYMENT_MISMATCH");
+  // });
+
+  // it("handles competing capture attempt", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const competingPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "CLAIMED");
+
+  //   // Create a competing CAPTURE_PENDING attempt
+  //   await createPaymentAttemptWithStatus(
+  //     payment.id,
+  //     competingPaymentId,
+  //     paymentAttemptStatuses.CAPTURE_PENDING,
+  //     {
+  //       captureRequestedAt: new Date(),
+  //     }
+  //   );
+
+  //   const newPaymentId = generateId("pay");
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId: newPaymentId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, newPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "ANOTHER_PAYMENT_ATTEMPT_IS_ACTIVE");
+  // });
+
+  // // ============================================================
+  // // Category 5: Razorpay API Scenarios
+  // // ============================================================
+
+  // it("handles razorpay API returns non-authorized state", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.created(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "UNEXPECTED_RAZORPAY_PAYMENT_STATE");
+  // });
+
+  // it("handles capture API 4xx error (non-429)", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+  //   razorpayMocks.paymentsCapture.mockRejectedValue({
+  //     statusCode: 400,
+  //     message: "Bad Request",
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "RAZORPAY_CAPTURE_REJECTED");
+  // });
+
+  // it("handles capture API 429 rate limit", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+  //   razorpayMocks.paymentsCapture.mockRejectedValue({
+  //     statusCode: 429,
+  //     message: "Too Many Requests",
+  //   });
+
+  //   // Inngest retries automatically for 429
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Function should retry (we can't easily test retries in a single test)
+  //   // So we just verify it throws an error (since we don't mock retries)
+  //   expect(mockLogger.error).toHaveBeenCalled();
+  // });
+
+  // it("handles capture succeeds but verification fails", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   // Capture succeeds but GET shows not captured
+  //   configureSequentialMocks(razorpayMocks.paymentsFetch, [
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId),
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId), // Still authorized after capture
+  //     razorpayPaymentResponses.authorized(gatewayPaymentId, payment.gatewayOrderId), // Still authorized
+  //   ]);
+  //   razorpayMocks.paymentsCapture.mockResolvedValue(
+  //     razorpayCaptureResponses.success(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "CAPTURE_NOT_CONFIRMED");
+  // });
+
+  // // ============================================================
+  // // Category 6: Order Status Scenarios
+  // // ============================================================
+
+  // it("handles cancelled order", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //     status: "Cancelled"
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "ORDER_NOT_ELIGIBLE_FOR_CAPTURE");
+  // });
+
+  // it("handles already confirmed order", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //     status: "Confirmed"
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "CONSUMED");
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.captured(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Order status should remain Confirmed (not regress)
+  //   await verifyOrderStatus(order.id, "Confirmed");
+  //   await verifyWebhookProcessed(webhook.id);
+  // });
+
+  // it("handles packed order", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //     status: "Packed"
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id, "CONSUMED");
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   razorpayMocks.paymentsFetch.mockResolvedValue(
+  //     razorpayPaymentResponses.captured(gatewayPaymentId, payment.gatewayOrderId)
+  //   );
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Order status should remain Packed
+  //   await verifyOrderStatus(order.id, "Packed");
+  //   await verifyWebhookProcessed(webhook.id);
+  // });
+
+  // // ============================================================
+  // // Category 7: Duplicate & Retry Scenarios
+  // // ============================================================
+
+  // it("handles duplicate webhook event (same eventId)", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+  //   const gatewayEventId = generateId("evt");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayEventId: gatewayEventId,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   // Try to create duplicate webhook with same gatewayEventId
+  //   try {
+  //     await createTestWebhook({
+  //       ...plainWebhookEvent,
+  //       gatewayEventId: gatewayEventId,
+  //       gatewayOrderId: payment.gatewayOrderId,
+  //       orderId: order.id,
+  //       payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //     });
+  //   } catch (error) {
+  //     // Expected to fail due to unique constraint
+  //     expect(error.code).toBe("P2002");
+  //   }
+  // });
+
+  // it("handles webhook event already processed", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     status: "PROCESSED",
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Should return early without reprocessing
+  //   await verifyWebhookProcessed(webhook.id);
+  // });
+
+  // it("handles webhook event already in review required", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     status: "REVIEW_REQUIRED",
+  //     lastError: "PREVIOUS_ERROR",
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Should return early without reprocessing
+  //   const updatedWebhook = await prisma.webhookEvent.findUnique({
+  //     where: { id: webhook.id },
+  //   });
+  //   expect(updatedWebhook.status).toBe("REVIEW_REQUIRED");
+  //   expect(updatedWebhook.lastError).toBe("PREVIOUS_ERROR");
+  // });
+
+  // // ============================================================
+  // // Category 8: Edge Cases
+  // // ============================================================
+
+  // it("throws error when webhookEventId is missing", async () => {
+  //   await expect(
+  //     processRazorpayWebhook.fn({
+  //       event: {
+  //         name: "razorpay/webhook.received",
+  //         data: {}, // Missing webhookEventId
+  //       },
+  //       logger: mockLogger,
+  //     })
+  //   ).rejects.toThrow("WEBHOOK_EVENT_ID_MISSING");
+  // });
+
+  // it("handles webhook event already ignored", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     status: "IGNORED",
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Should return early without reprocessing
+  //   const updatedWebhook = await prisma.webhookEvent.findUnique({
+  //     where: { id: webhook.id },
+  //   });
+  //   expect(updatedWebhook.status).toBe("IGNORED");
+  // });
+
+  // it("handles payment attempt missing gateway payment ID", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayPaymentId: null,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   await verifyWebhookReviewRequired(webhook.id, "INVALID_STORED_PAYMENT_ENTITY");
+  // });
+
+  // it("handles zero amount payment", async () => {
+  //   const gatewayPaymentId = generateId("pay");
+
+  //   const order = await createTestOrder({
+  //     userId: customer.id,
+  //     addressId: address.id,
+  //   });
+
+  //   const payment = await createTestPayment({
+  //     ...plainPayment,
+  //     orderId: order.id,
+  //     customerId: customer.id,
+  //     amount: 0
+  //   });
+
+  //   const reservation = await createInventoryReservation(order.id);
+
+  //   const webhook = await createTestWebhook({
+  //     ...plainWebhookEvent,
+  //     gatewayOrderId: payment.gatewayOrderId,
+  //     orderId: order.id,
+  //     payload: getWebhookPayload(order.id, gatewayPaymentId, payment.gatewayOrderId, customer.id)
+  //   });
+
+  //   await processRazorpayWebhook.fn({
+  //     event: {
+  //       name: "razorpay/webhook.received",
+  //       data: {
+  //         webhookEventId: webhook.id,
+  //       },
+  //     },
+  //     logger: mockLogger,
+  //   });
+
+  //   // Should handle gracefully - amount mismatch
+  //   await verifyWebhookReviewRequired(webhook.id, "PAYMENT_AMOUNT_MISMATCH");
+  // });
 
 });

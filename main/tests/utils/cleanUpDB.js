@@ -1,7 +1,7 @@
 import { prisma } from "../../src/app/lib/prisma.js";
 
 
-export async function cleanupDatabase() {
+export async function cleanupDatabase(cleanAll = false) {
   // Delete in correct order to respect foreign keys
   await prisma.webhookEvent.deleteMany();
   await prisma.paymentAttempt.deleteMany();
@@ -9,6 +9,10 @@ export async function cleanupDatabase() {
   await prisma.payment.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.order.deleteMany();
-  await prisma.address.deleteMany();
-  await prisma.customer.deleteMany();
+
+  if(cleanAll){
+    await prisma.address.deleteMany();
+    await prisma.customer.deleteMany();
+  }
+
 }
