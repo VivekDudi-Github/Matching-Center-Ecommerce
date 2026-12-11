@@ -7,6 +7,13 @@ import Razorpay from "razorpay";
 const CAPTURE_RETRY_DELAY_MS = 10_000;
 const razorpayInstance = new Razorpay({key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET});
 
+class customError extends Error{
+  constructor({isReviewRequired, message}){
+    super(message)
+    this.name = 'CustomErrorForWebhookProcessing';
+    this.isReviewRequired = isReviewRequired
+  }
+}
 
 // Convert Prisma Decimal rupees to integer paise without floats.
 function toPaise(value) {
@@ -402,22 +409,36 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
 
     const winner = await findWinningAttempt(tx, payment.id);
 
-    if (payment.status === "Paid") {
+    if (payment.status === "Paid" && reservation.status !== "CONSUMED") {
       // finalizeCapturing
       return {
+        action: "RECONCILE_CAPTURE",
+        attemptId: winner.id
+      };
+    }
+
+    if (payment.status === "Paid"  && reservation.status === "CONSUMED") {
+      const isSameAttempt = winner?.gatewayPaymentId === entity.id;
+      if(!isSameAttempt){
+        await tx.paymentAttempt.update({
+          where: {id : attempt.id}, data: {status : "EXPIRED_UNCAPTURED"}
+        })
+      } 
+      return {
         action:
-          winner?.gatewayPaymentId === entity.id
+          isSameAttempt
             ? "ALREADY_PAID"
             : "ANOTHER_ATTEMPT_ALREADY_PAID",
       };
     }
+    
 
     if (payment.status === "Refunded") {
       await tx.paymentAttempt.update({
         where: { id: attempt.id },
         data: {
           status: "REVIEW_REQUIRED",
-          failureCode: "PAYMENT_NOT_ELIGIBLE",
+          failureCode: "PAYMENT_ALREADY_REFUNDED",
         },
       });
 
@@ -533,7 +554,7 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
     const remote = await razorpayInstance.payments.fetch(
       attempt.gatewayPaymentId
     );
-    console.log("remote", remote);
+    
     if (remote.status === "captured" && remote.captured === true) {
       return finalizeCapturedPayment({
         orderId,
@@ -551,7 +572,14 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
     }
 
     if (remote.status !== "authorized") {
-      throw new Error("CAPTURE_OUTCOME_UNRESOLVED");
+      await prisma.paymentAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "REVIEW_REQUIRED",
+          failureCode: "CAPTURE_OUTCOME_UNRESOLVED",
+        },
+      });
+      throw new customError({isReviewRequired: true, message: "CAPTURE_OUTCOME_UNRESOLVED"});
     }
   }
 
@@ -590,7 +618,7 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
       // Inngest retry/reconciliation will resolve it.
     }
 
-    throw error;
+    throw new customError({isReviewRequired: true, message: "RAZORPAY_CAPTURE_REJECTED"});
   }
 
   if (
@@ -624,8 +652,15 @@ async function handleAuthorized(orderId, entity, webhookEventId) {
       webhookEventId
     );
   }
-
-  throw new Error("CAPTURE_OUTCOME_UNRESOLVED");
+  
+  await prisma.paymentAttempt.update({
+    where: { id: attempt.id },
+    data: {
+      status: "REVIEW_REQUIRED",
+      failureCode: "CAPTURE_OUTCOME_UNRESOLVED",
+    },
+  });
+  throw new customError({isReviewRequired: true, message: "CAPTURE_OUTCOME_UNRESOLVED"});
 }
 
 /* -------------------------------------------------------
@@ -764,7 +799,9 @@ export const processRazorpayWebhook = inngest.createFunction(
     const measure = (label, start) => {
       console.log(`[PAYMENT] ${label}: ${Date.now() - start}ms`);
     };
- 
+    if(!event.data.webhookEventId){
+      throw new Error("WEBHOOK_EVENT_ID_MISSING");
+    }
 
     let start = Date.now();
     const webhookEventId = event.data.webhookEventId;
@@ -884,7 +921,7 @@ export const processRazorpayWebhook = inngest.createFunction(
           }))?.status
         )
       ) {
-        await markWebhook(webhook.id, "PROCESSED");
+        await markWebhook(webhook.id, "PROCESSED", result?.action);
       }
 
       logger.info("Razorpay webhook processed", {
@@ -900,21 +937,16 @@ export const processRazorpayWebhook = inngest.createFunction(
     } catch (error) {
       await markWebhook(
         webhook.id,
-        "FAILED",
-        error instanceof Error
-          ? error.message
-          : "UNKNOWN_WEBHOOK_ERROR"
+        error?.isReviewRequired ? "REVIEW_REQUIRED" : "FAILED",
+        error?.message || "UNKNOWN_WEBHOOK_ERROR"
       );
 
       logger.error("Razorpay webhook processing failed", {
         webhookEventId,
-        error:
-          error instanceof Error
-            ? error.message
-            : "UNKNOWN_ERROR",
+        error: error?.message || "UNKNOWN_ERROR",
       });
       console.log("ERROR:",error?.message);
-      throw error;
+      // throw error;
     }
   }
 );

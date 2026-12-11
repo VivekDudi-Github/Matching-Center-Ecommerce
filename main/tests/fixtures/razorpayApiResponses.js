@@ -1,36 +1,36 @@
 // Mock Razorpay API responses for different payment states
 
 export const razorpayPaymentResponses = {
-  authorized: (paymentId, orderId, amount = 33000) => ({
+  authorized: (paymentId, gatewayOrderId, amount = 33000) => ({
     id: paymentId,
     status: "authorized",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: false,
     notes: {
       storeOrderId: "order-id-123",
     },
   }),
 
-  captured: (paymentId, orderId, amount = 33000) => ({
+  captured: (paymentId, gatewayOrderId, amount = 33000) => ({
     id: paymentId,
     status: "captured",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: true,
     notes: {
       storeOrderId: "order-id-123",
     },
   }),
 
-  failed: (paymentId, orderId, amount = 33000, errorCode = "BAD_REQUEST_ERROR") => ({
+  failed: (paymentId, gatewayOrderId, amount = 33000, errorCode = "BAD_REQUEST_ERROR") => ({
     id: paymentId,
     status: "failed",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: false,
     error_code: errorCode,
     error_description: "Payment failed",
@@ -40,24 +40,24 @@ export const razorpayPaymentResponses = {
     },
   }),
 
-  created: (paymentId, orderId, amount = 33000) => ({
+  created: (paymentId, gatewayOrderId, amount = 33000) => ({
     id: paymentId,
     status: "created",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: false,
     notes: {
       storeOrderId: "order-id-123",
     },
   }),
 
-  refund: (paymentId, orderId, amount = 33000) => ({
+  refund: (paymentId, gatewayOrderId, amount = 33000) => ({
     id: paymentId,
     status: "refund",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: false,
     notes: {
       storeOrderId: "order-id-123",
@@ -66,12 +66,12 @@ export const razorpayPaymentResponses = {
 };
 
 export const razorpayCaptureResponses = {
-  success: (paymentId, orderId, amount = 33000) => ({
+  success: (paymentId, gatewayOrderId, amount = 33000) => ({
     id: paymentId,
     status: "captured",
     amount: amount,
     currency: "INR",
-    order_id: orderId,
+    order_id: gatewayOrderId,
     captured: true,
   }),
 

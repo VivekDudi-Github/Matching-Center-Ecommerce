@@ -6,17 +6,19 @@ export async function verifyWebhookReviewRequired(webhookId, expectedError) {
   const webhook = await prisma.webhookEvent.findUnique({
     where: { id: webhookId },
   });
+  console.log("webhook", expectedError, webhook);
   expect(webhook.status).toBe("REVIEW_REQUIRED");
   expect(webhook.lastError).toBe(expectedError);
 }
 
-export async function verifyWebhookProcessed(webhookId) {
+export async function verifyWebhookProcessed(webhookId, expectedError = null) {
   const webhook = await prisma.webhookEvent.findUnique({
     where: { id: webhookId },
   });
 
   expect(webhook.status).toBe("PROCESSED");
-  expect(webhook.lastError).toBeNull();
+  if(expectedError) expect(webhook.lastError).toBe(expectedError);
+  if(!expectedError) expect(webhook.lastError).toBeNull();
   expect(webhook.processedAt).not.toBeNull();
 }
 
